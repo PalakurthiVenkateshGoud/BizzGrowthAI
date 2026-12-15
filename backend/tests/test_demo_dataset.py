@@ -1019,3 +1019,19 @@ def test_groq_content_prompt_receives_aggregated_demo_context(monkeypatch):
     assert "Demo Business Dataset" in prompt
     assert "customers_by_segment" in prompt
     assert generated.startswith("Build trust")
+
+
+def test_demo_seed_handles_string_transaction_amounts(demo_store):
+    engine, _, owner_two = demo_store
+
+    with Session(engine) as db:
+        transaction = db.query(Transaction).filter(
+            Transaction.dataset_version_id == owner_two["dataset_version_id"],
+        ).first()
+        assert transaction is not None
+
+        transaction.amount = "1500.00"
+        db.commit()
+
+        result = seed_demo_dataset(db, 2)
+        assert result["dataset_version_id"] == owner_two["dataset_version_id"]

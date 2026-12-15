@@ -402,11 +402,14 @@ def _populate_demo_dashboard_data(
     ).all()
     net_revenue = sum(
         (
-            transaction.amount
-            if transaction.status == "completed"
-            else -transaction.amount
-            if transaction.status == "refunded"
-            else Decimal("0")
+            Decimal(str(transaction.amount).strip())
+            * (
+                1
+                if transaction.status == "completed"
+                else -1
+                if transaction.status == "refunded"
+                else 0
+            )
             for transaction in transactions
         ),
         Decimal("0"),

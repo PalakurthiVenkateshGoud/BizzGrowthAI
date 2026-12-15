@@ -2973,3 +2973,12 @@ All endpoints are GET-only. Revenue, gross sales, net sales, refunds, units sold
 **Focused verification after the fixes:** Five targeted backend tests covering demo-tagged Assistant context, lead deletion/reminder integrity, seeded Assistant and analytics, campaign/social context, and selected-version context — **5 passed**, with one existing Starlette/httpx deprecation warning. `git diff --check` passed for the changed files.
 
 **Remaining unverified:** The live Assistant data lookup after backend reload; the expected large seeded dashboard totals and revenue; customer creation/details; transaction analytics beyond the live zero-value state. The live browser session did not show an import/upload attempt or any external communication.
+
+### Production signup � seed revenue type fix
+
+- Fixed demo dashboard seeding in `backend/app/database/seed.py` by normalizing transaction amounts to `Decimal` before revenue calculations.
+- Added a regression test in `backend/tests/test_demo_dataset.py`. Note: SQLite may coerce string amounts to Decimal, so direct reproduction of the production type mismatch is not yet guaranteed.
+- Focused tests: **11 passed**.
+- Full backend suite: **104 passed, 2 failed; interrupted before completion**. The failures concern ML training sample expectations and demo-lead isolation; they remain unresolved.
+- Production health and database connectivity verified. Signup still requires deployment verification.
+- Next: commit and deploy the fix, then verify production registration.
