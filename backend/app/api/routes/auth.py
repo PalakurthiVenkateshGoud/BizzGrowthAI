@@ -57,7 +57,7 @@ def _set_session_cookie(response: Response, token: str) -> None:
         token,
         httponly=True,
         secure=settings.session_cookie_secure,
-        samesite="lax",
+        samesite="none",
         path="/",
         max_age=SESSION_LIFETIME_HOURS * 60 * 60,
     )
@@ -133,7 +133,7 @@ def logout(
         "bizzgrowth_session",
         httponly=True,
         secure=settings.session_cookie_secure,
-        samesite="lax",
+        samesite="none",
         path="/",
     )
     response.headers["Cache-Control"] = "no-store"

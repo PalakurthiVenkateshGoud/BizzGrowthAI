@@ -817,7 +817,7 @@ def test_cookie_attributes_are_secure_and_auth_responses_do_not_expose_tokens(
     cookie = response.headers["set-cookie"]
     assert "HttpOnly" in cookie
     assert "Secure" in cookie
-    assert "SameSite=lax" in cookie
+    assert "SameSite=none" in cookie
     assert "Path=/" in cookie
     assert "Max-Age=86400" in cookie
     assert response.headers["cache-control"] == "no-store"
