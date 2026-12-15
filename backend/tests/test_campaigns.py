@@ -503,7 +503,7 @@ def test_campaign_generation_accepts_missing_optional_fields_and_no_budget(
     captured = mock_campaign_responses(monkeypatch, [generated_content()])
 
     content, _model = asyncio.run(
-        groq.generate_marketing_campaign(**request.model_dump())
+        campaign_routes._generate_or_raise(request)
     )
 
     assert content == generated_content()

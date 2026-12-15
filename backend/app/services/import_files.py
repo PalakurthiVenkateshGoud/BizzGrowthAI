@@ -2,10 +2,10 @@ import csv
 import io
 import re
 import zipfile
+import zlib
 import xml.etree.ElementTree as ET
 from typing import Iterable
 
-MAX_FILE_BYTES = 10 * 10 * 1024 * 1024
 MAX_FILE_BYTES_EXACT = 10 * 1024 * 1024
 MAX_DATA_ROWS = 10_000
 MAX_WORKSHEETS = 10
@@ -114,20 +114,37 @@ _NS = {"main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 
 def _xlsx_shared_strings(archive: zipfile.ZipFile) -> list[str]:
     try:
-        raw = archive.read("xl/sharedStrings.xml")
+        raw = _read_xlsx_member(archive, "xl/sharedStrings.xml")
     except KeyError:
         return []
-    if len(raw) > MAX_XLSX_XML_BYTES:
-        raise ImportFileError("XLSX contains an oversized shared-string table.")
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError:
-        raise ImportFileError("XLSX shared-string table contains malformed XML.") from None
+    root = _parse_xlsx_xml(raw, "XLSX shared-string table contains malformed XML.")
     strings: list[str] = []
     for item in root.findall("main:si", _NS):
         text = "".join(node.text or "" for node in item.iter("{%s}t" % _NS["main"]))
         strings.append(text)
     return strings
+
+
+def _read_xlsx_member(archive: zipfile.ZipFile, name: str) -> bytes:
+    try:
+        with archive.open(name, "r") as member:
+            content = member.read(MAX_XLSX_XML_BYTES + 1)
+    except KeyError:
+        raise
+    except (OSError, EOFError, RuntimeError, NotImplementedError, ValueError, zlib.error):
+        raise ImportFileError("XLSX contains an invalid or unsupported package member.") from None
+    if len(content) > MAX_XLSX_XML_BYTES:
+        raise ImportFileError("XLSX contains an oversized package member.")
+    return content
+
+
+def _parse_xlsx_xml(raw: bytes, error_message: str) -> ET.Element:
+    if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
+        raise ImportFileError("XLSX XML declarations are not supported.")
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError:
+        raise ImportFileError(error_message) from None
 
 
 def _xlsx_cell_value(
@@ -177,7 +194,15 @@ def _parse_xlsx_archive(archive: zipfile.ZipFile) -> tuple[str, list[str], list[
     if len(members) > 2_000:
         raise ImportFileError("XLSX contains too many package entries.")
     decompressed = 0
+    member_names: set[str] = set()
     for member in members:
+        if member.filename in member_names:
+            raise ImportFileError("XLSX contains duplicate package entries.")
+        member_names.add(member.filename)
+        if member.flag_bits & 0x1:
+            raise ImportFileError("Encrypted XLSX packages are not supported.")
+        if member.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
+            raise ImportFileError("XLSX uses an unsupported compression method.")
         normalized_member_name = member.filename.replace("\\", "/").lower()
         if (
             normalized_member_name.endswith(".vba")
@@ -200,20 +225,19 @@ def _parse_xlsx_archive(archive: zipfile.ZipFile) -> tuple[str, list[str], list[
         raise ImportFileError("XLSX decompressed package is too large.")
 
     try:
-        workbook_raw = archive.read("xl/workbook.xml")
-        rels_raw = archive.read("xl/_rels/workbook.xml.rels")
+        workbook_raw = _read_xlsx_member(archive, "xl/workbook.xml")
+        rels_raw = _read_xlsx_member(archive, "xl/_rels/workbook.xml.rels")
     except KeyError:
         raise ImportFileError("XLSX package is missing workbook metadata.") from None
-    try:
-        workbook = ET.fromstring(workbook_raw)
-        relationships = ET.fromstring(rels_raw)
-    except ET.ParseError:
-        raise ImportFileError("XLSX contains malformed workbook metadata.") from None
+    workbook = _parse_xlsx_xml(workbook_raw, "XLSX contains malformed workbook metadata.")
+    relationships = _parse_xlsx_xml(rels_raw, "XLSX contains malformed workbook metadata.")
     sheets = workbook.findall("main:sheets/main:sheet", _NS)
     if len(sheets) > MAX_WORKSHEETS:
         raise ImportFileError("XLSX exceeds the worksheet limit.")
     if not sheets:
         raise ImportFileError("XLSX has no worksheets.")
+    if len(sheets) > 1:
+        raise ImportFileError("XLSX files with multiple worksheets are not supported.")
 
     rel_ns = {"rel": "http://schemas.openxmlformats.org/package/2006/relationships"}
     rel_map = {}
@@ -233,15 +257,10 @@ def _parse_xlsx_archive(archive: zipfile.ZipFile) -> tuple[str, list[str], list[
         raise ImportFileError("XLSX worksheet relationship is missing.")
     worksheet_path = target if target.startswith("xl/") else "xl/" + target
     try:
-        worksheet_raw = archive.read(worksheet_path)
+        worksheet_raw = _read_xlsx_member(archive, worksheet_path)
     except KeyError:
         raise ImportFileError("XLSX worksheet part is missing.") from None
-    if len(worksheet_raw) > MAX_XLSX_XML_BYTES:
-        raise ImportFileError("XLSX worksheet is too large.")
-    try:
-        root = ET.fromstring(worksheet_raw)
-    except ET.ParseError:
-        raise ImportFileError("XLSX worksheet contains malformed XML.") from None
+    root = _parse_xlsx_xml(worksheet_raw, "XLSX worksheet contains malformed XML.")
 
     worksheet_parts = worksheet_path.rsplit("/", 1)
     worksheet_rels_path = (
@@ -250,10 +269,10 @@ def _parse_xlsx_archive(archive: zipfile.ZipFile) -> tuple[str, list[str], list[
         else f"_rels/{worksheet_parts[0]}.rels"
     )
     if worksheet_rels_path in archive.namelist():
-        try:
-            worksheet_rels = ET.fromstring(archive.read(worksheet_rels_path))
-        except ET.ParseError:
-            raise ImportFileError("XLSX worksheet relationships are malformed.") from None
+        worksheet_rels = _parse_xlsx_xml(
+            _read_xlsx_member(archive, worksheet_rels_path),
+            "XLSX worksheet relationships are malformed.",
+        )
         for rel in worksheet_rels.findall("rel:Relationship", rel_ns):
             target_mode = rel.attrib.get("TargetMode", "").lower()
             target = rel.attrib.get("Target", "")

@@ -83,8 +83,7 @@ def test_assistant_generation_persists_conversation_and_history(client, monkeypa
     assert generated["prompt"] == "Write an Instagram caption introducing our new consulting service."
     assert generated["business_type"] == "Business consulting"
     assert generated["product"] == "Growth consultation"
-    assert generated["product_details"].startswith("A 45-minute introductory consultation.\nDataset context:")
-    assert '"status":"insufficient_data"' in generated["product_details"]
+    assert generated["product_details"] == "A 45-minute introductory consultation."
     assert generated["target_audience"] == "Small business owners"
     assert generated["platform"] == "Instagram"
     assert generated["tone"] == "Friendly"

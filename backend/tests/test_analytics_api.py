@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.database.connection import Base, get_db
 from app.main import app
 from app.models import Campaign, Customer, FollowUp, Lead, Product
+from conftest import owned_test_session
 
 
 @pytest.fixture
@@ -20,7 +21,7 @@ def analytics_client(tmp_path):
             yield db
 
     app.dependency_overrides[get_db] = override_get_db
-    with Session(engine) as db:
+    with owned_test_session(engine) as db:
         db.add_all([
             Lead(
                 name="Real Lead",
@@ -235,7 +236,7 @@ def test_unavailable_endpoint_and_read_only_behavior(analytics_client):
     unavailable = analytics_client.get("/api/analytics/unavailable")
     assert unavailable.status_code == 200
     assert unavailable.json()["status"] == "unavailable"
-    assert "revenue" in unavailable.json()["metrics"]
+    assert "revenue" not in unavailable.json()["metrics"]
 
     mutation = analytics_client.post("/api/analytics")
     assert mutation.status_code == 405

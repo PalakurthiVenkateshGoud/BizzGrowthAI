@@ -18,11 +18,16 @@ from app.services.groq import (
     GroqUnavailableError,
     generate_marketing_content,
 )
-from app.services.dataset_context import build_dataset_context, resolve_dataset_context
+from app.services.dataset_context import (
+    build_dataset_context,
+    build_marketing_dataset_context,
+    resolve_dataset_context,
+)
 
 router = APIRouter()
 
 ContentTask = Literal[
+    "data_question",
     "social_caption",
     "promotional_content",
     "product_description",
@@ -162,13 +167,22 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _find_thread(db: Session, conversation_id: UUID) -> list[ConversationModel]:
-    records = (
-        db.query(ConversationModel)
-        .filter(
-            ConversationModel.thread_id == str(conversation_id),
-            ConversationModel.is_demo.is_(False),
+def _find_thread(
+    db: Session,
+    conversation_id: UUID,
+    *,
+    dataset_version_id: int | None = None,
+) -> list[ConversationModel]:
+    query = db.query(ConversationModel).filter(
+        ConversationModel.thread_id == str(conversation_id),
+        ConversationModel.is_demo.is_(False),
+    )
+    if dataset_version_id is not None:
+        query = query.filter(
+            ConversationModel.dataset_version_id == dataset_version_id,
         )
+    records = (
+        query
         .order_by(ConversationModel.id.asc())
         .all()
     )
@@ -214,7 +228,12 @@ def _store_message(
 async def _generate(
     request: ContentGenerationRequest,
     conversation_history: list[dict[str, str]],
+    db: Session,
 ) -> str:
+    dataset_context = build_marketing_dataset_context(
+        db,
+        request.dataset_version_id,
+    )
     return await generate_marketing_content(
         task=request.task,
         prompt=request.prompt,
@@ -226,6 +245,7 @@ async def _generate(
         tone=request.tone,
         objective=request.objective,
         conversation_history=conversation_history,
+        dataset_context=dataset_context,
     )
 
 
@@ -233,9 +253,10 @@ async def _generate_or_raise(
     request: ContentGenerationRequest,
     conversation_id: UUID,
     conversation_history: list[dict[str, str]],
+    db: Session,
 ) -> str:
     try:
-        return await _generate(request, conversation_history)
+        return await _generate(request, conversation_history, db)
     except GroqUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -282,13 +303,19 @@ def _request_from_metadata(
 def _first_thread_message(
     db: Session,
     conversation_id: UUID,
+    *,
+    dataset_version_id: int | None = None,
 ) -> ConversationModel:
-    record = (
-        db.query(ConversationModel)
-        .filter(
-            ConversationModel.thread_id == str(conversation_id),
-            ConversationModel.is_demo.is_(False),
+    query = db.query(ConversationModel).filter(
+        ConversationModel.thread_id == str(conversation_id),
+        ConversationModel.is_demo.is_(False),
+    )
+    if dataset_version_id is not None:
+        query = query.filter(
+            ConversationModel.dataset_version_id == dataset_version_id,
         )
+    record = (
+        query
         .order_by(ConversationModel.id.asc())
         .first()
     )
@@ -302,11 +329,16 @@ def _recent_thread_messages(
     conversation_id: UUID,
     *,
     before_message_id: int | None = None,
+    dataset_version_id: int | None = None,
 ) -> list[ConversationModel]:
     query = db.query(ConversationModel).filter(
         ConversationModel.thread_id == str(conversation_id),
         ConversationModel.is_demo.is_(False),
     )
+    if dataset_version_id is not None:
+        query = query.filter(
+            ConversationModel.dataset_version_id == dataset_version_id,
+        )
     if before_message_id is not None:
         query = query.filter(ConversationModel.id < before_message_id)
     records = (
@@ -323,6 +355,9 @@ def _generation_history(
 ) -> list[dict[str, str]]:
     messages = []
     for record in records:
+        metadata = _metadata(record)
+        if metadata and metadata.get("task") == "data_question":
+            continue
         if (
             record.role not in {"user", "assistant"}
             or not isinstance(record.content, str)
@@ -336,13 +371,126 @@ def _generation_history(
     return messages
 
 
+def _answer_data_question(dataset_context: dict[str, Any]) -> str:
+    if not dataset_context.get("question_matches"):
+        answer = (
+            "I couldn't find a matching lead, customer, transaction, campaign, or "
+            "follow-up in the active dataset version."
+        )
+        summary = dataset_context.get("summary", {})
+        counts = summary.get("record_counts") if isinstance(summary, dict) else None
+        if isinstance(counts, dict) and counts:
+            answer += " Active dataset counts: " + ", ".join(
+                f"{key} {value}" for key, value in counts.items()
+            ) + "."
+            for currency, amounts in summary.get("revenue_by_currency", {}).items():
+                answer += (
+                    f" {currency} sales: gross {amounts['gross_sales']}, "
+                    f"refunds {amounts['refunds']}, net {amounts['net_sales']}."
+                )
+        return answer
+
+    lines = []
+    for lead in dataset_context["leads"]:
+        lines.append(
+            f"Lead: {lead['name']} ({lead['email']}); "
+            f"source: {lead['source']}; status: {lead['status']}; "
+            f"engagement score: {lead['engagement_score']}."
+        )
+    for customer in dataset_context["customers"]:
+        lines.append(
+            f"Customer: {customer['name']} ({customer['email']}); "
+            f"segment: {customer['segment'] or 'not recorded'}; "
+            f"stored lifetime value: {customer['lifetime_value'] if customer['lifetime_value'] is not None else 'not recorded'}; "
+            f"stored sentiment: {customer['sentiment'] or 'not recorded'}."
+        )
+    for transaction in dataset_context["transactions"]:
+        customer_label = transaction.get("customer_name", "unknown customer")
+        customer_email = transaction.get("customer_email")
+        contact = f"{customer_label} ({customer_email})" if customer_email else customer_label
+        lines.append(
+            f"Transaction: {transaction['reference']} for {contact}; "
+            f"{transaction['amount']} {transaction['currency']}, "
+            f"{transaction['status']}, {transaction['occurred_at']}."
+        )
+
+    for follow_up in dataset_context["follow_ups"]:
+        contact_type = "lead" if follow_up["lead_id"] is not None else "customer"
+        lines.append(
+            f"Follow-up for {contact_type} {follow_up['contact_name']}: "
+            f"{follow_up['status']} via {follow_up['channel']}, "
+            f"due {follow_up['due_at']}."
+        )
+
+    for campaign in dataset_context["campaigns"]:
+        audience = [
+            f"customer {item['name']} ({item['email']})"
+            for item in campaign.get("audience_customers", [])
+        ] + [
+            f"lead {item['name']} ({item['email']})"
+            for item in campaign.get("audience_leads", [])
+        ]
+        audience_text = f" audience: {', '.join(audience)};" if audience else ""
+        lines.append(
+            f"Associated campaign: {campaign['name']}; "
+            f"objective: {campaign['objective']}; status: {campaign['status']};"
+            f"{audience_text}"
+        )
+        metrics = campaign.get("performance_metrics")
+        if isinstance(metrics, dict) and metrics:
+            lines.append(f"Stored campaign performance metrics: {json.dumps(metrics, sort_keys=True)}.")
+    summary = dataset_context.get("summary", {})
+    if isinstance(summary, dict) and summary.get("record_counts"):
+        counts = summary["record_counts"]
+        lines.append(
+            "Active dataset record counts: "
+            + ", ".join(f"{key} {value}" for key, value in counts.items())
+            + "."
+        )
+        revenues = summary.get("revenue_by_currency", {})
+        if isinstance(revenues, dict):
+            for currency, amounts in revenues.items():
+                lines.append(
+                    f"Stored transaction totals for {currency}: "
+                    f"gross sales {amounts['gross_sales']}, refunds {amounts['refunds']}, "
+                    f"net sales {amounts['net_sales']}."
+                )
+    lines.append(
+        "This answer uses stored active-dataset fields only; stored lifetime value "
+        "and sentiment are labels/values, not independently verified measurements."
+    )
+    return "\n".join(lines)
+
+
+def _generation_metadata(
+    request: ContentGenerationRequest,
+    *,
+    user_product_details: str | None,
+) -> dict[str, Any]:
+    metadata = request.model_dump(
+        exclude={"conversation_id", "prompt"},
+        exclude_none=True,
+    )
+    if request.task == "data_question" or user_product_details is None:
+        metadata.pop("product_details", None)
+    else:
+        metadata["product_details"] = user_product_details
+    return metadata
+
+
 @router.get("/assistant/conversations", response_model=AssistantThreadPage)
 def list_assistant_conversations(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     search: str | None = Query(default=None, max_length=200),
+    dataset_version_id: int | None = Query(default=None, ge=1),
     db: Session = Depends(get_db),
 ) -> AssistantThreadPage:
+    if (
+        dataset_version_id is not None
+        and resolve_dataset_context(db, dataset_version_id=dataset_version_id) is None
+    ):
+        raise HTTPException(status_code=404, detail="Dataset version not found.")
     clean_search = search.strip() if search else ""
     matching_threads = None
     if clean_search:
@@ -375,6 +523,10 @@ def list_assistant_conversations(
         ConversationModel.thread_id.is_not(None),
         ConversationModel.is_demo.is_(False),
     )
+    if dataset_version_id is not None:
+        grouped_threads = grouped_threads.filter(
+            ConversationModel.dataset_version_id == dataset_version_id,
+        )
     if matching_threads is not None:
         grouped_threads = grouped_threads.filter(
             ConversationModel.thread_id.in_(
@@ -396,11 +548,16 @@ def list_assistant_conversations(
         for row in page_rows
         for message_id in (row.first_message_id, row.last_message_id)
     }
+    messages_query = db.query(ConversationModel).filter(
+        ConversationModel.id.in_(message_ids),
+    )
+    if dataset_version_id is not None:
+        messages_query = messages_query.filter(
+            ConversationModel.dataset_version_id == dataset_version_id,
+        )
     messages_by_id = {
         record.id: record
-        for record in db.query(ConversationModel)
-        .filter(ConversationModel.id.in_(message_ids))
-        .all()
+        for record in messages_query.all()
     } if message_ids else {}
     summaries = []
     for row in page_rows:
@@ -428,9 +585,22 @@ def list_assistant_conversations(
 )
 def get_assistant_conversation(
     conversation_id: UUID,
+    dataset_version_id: int | None = Query(default=None, ge=1),
     db: Session = Depends(get_db),
 ) -> list[AssistantMessage]:
-    return [_message(record) for record in _find_thread(db, conversation_id)]
+    if (
+        dataset_version_id is not None
+        and resolve_dataset_context(db, dataset_version_id=dataset_version_id) is None
+    ):
+        raise HTTPException(status_code=404, detail="Dataset version not found.")
+    return [
+        _message(record)
+        for record in _find_thread(
+            db,
+            conversation_id,
+            dataset_version_id=dataset_version_id,
+        )
+    ]
 
 
 @router.post(
@@ -443,22 +613,18 @@ async def generate_content(
     response: Response,
     db: Session = Depends(get_db),
 ) -> GenerateContentResponse:
+    user_product_details = payload.product_details
     context_version = resolve_dataset_context(db, dataset_version_id=payload.dataset_version_id)
     if payload.dataset_version_id is not None and context_version is None:
         raise HTTPException(status_code=404, detail="Dataset version not found.")
-    dataset_context = build_dataset_context(
-        db,
-        context_version.id if context_version is not None else None,
-    )
-    grounded_details = json.dumps(
-        dataset_context,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-    if payload.product_details:
-        grounded_details = payload.product_details + "\nDataset context:\n" + grounded_details
+    dataset_context = None
+    if payload.task == "data_question":
+        dataset_context = build_dataset_context(
+            db,
+            context_version.id if context_version is not None else None,
+            question=payload.prompt,
+        )
     payload = payload.model_copy(update={
-        "product_details": grounded_details,
         "dataset_version_id": context_version.id if context_version is not None else payload.dataset_version_id,
     })
 
@@ -470,15 +636,25 @@ async def generate_content(
         conversation_history: list[dict[str, str]] = []
     else:
         conversation_id = payload.conversation_id
-        first_record = _first_thread_message(db, conversation_id)
+        first_record = _first_thread_message(
+            db,
+            conversation_id,
+            dataset_version_id=context_version.id if context_version is not None else None,
+        )
         title = first_record.title
         conversation_history = _generation_history(
-            _recent_thread_messages(db, conversation_id)
+            _recent_thread_messages(
+                db,
+                conversation_id,
+                dataset_version_id=(
+                    context_version.id if context_version is not None else None
+                ),
+            )
         )
 
-    metadata = payload.model_dump(
-        exclude={"conversation_id", "prompt"},
-        exclude_none=True,
+    metadata = _generation_metadata(
+        payload,
+        user_product_details=user_product_details,
     )
     user_message = _store_message(
         db,
@@ -490,11 +666,16 @@ async def generate_content(
         dataset_version_id=payload.dataset_version_id,
     )
     response.headers["X-Conversation-ID"] = str(conversation_id)
-    generated = await _generate_or_raise(
-        payload,
-        conversation_id,
-        conversation_history,
-    )
+    if payload.task == "data_question":
+        assert dataset_context is not None
+        generated = _answer_data_question(dataset_context)
+    else:
+        generated = await _generate_or_raise(
+            payload,
+            conversation_id,
+            conversation_history,
+            db,
+        )
     assistant_message = _store_message(
         db,
         conversation_id=conversation_id,
@@ -502,7 +683,7 @@ async def generate_content(
         role="assistant",
         content=generated,
         metadata=metadata,
-        is_ai_generated=True,
+        is_ai_generated=payload.task != "data_question",
         dataset_version_id=payload.dataset_version_id,
     )
     return GenerateContentResponse(
@@ -510,7 +691,11 @@ async def generate_content(
         title=title,
         user_message=_message(user_message),
         assistant_message=_message(assistant_message),
-        model=getattr(generated, "model", settings.groq_model),
+        model=(
+            "active-dataset"
+            if payload.task == "data_question"
+            else getattr(generated, "model", settings.groq_model)
+        ),
     )
 
 
@@ -548,23 +733,74 @@ async def regenerate_content(
         conversation_id,
         latest_user_message.content,
     )
-    response.headers["X-Conversation-ID"] = str(conversation_id)
-    generated = await _generate_or_raise(
-        request,
-        conversation_id,
-        conversation_history,
+    if request.dataset_version_id != first_record.dataset_version_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Conversation history does not match its stored dataset version.",
+        )
+    user_product_details = request.product_details
+    context_version = resolve_dataset_context(
+        db,
+        dataset_version_id=request.dataset_version_id,
     )
+    if request.dataset_version_id is not None and context_version is None:
+        raise HTTPException(
+            status_code=409,
+            detail="The conversation's dataset version is no longer available.",
+        )
+    if request.task == "data_question":
+        if (
+                request.dataset_version_id is not None
+                and (
+                    context_version is None
+                    or not context_version.is_active
+                    or context_version.dataset is None
+                    or not context_version.dataset.is_active
+                )
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="The conversation's dataset version is no longer active.",
+            )
+    dataset_context = None
+    if request.task == "data_question":
+        dataset_context = build_dataset_context(
+            db,
+            context_version.id if context_version is not None else None,
+            question=latest_user_message.content,
+        )
+    request = request.model_copy(update={
+        "dataset_version_id": context_version.id if context_version is not None else request.dataset_version_id,
+    })
+    response.headers["X-Conversation-ID"] = str(conversation_id)
+    if request.task == "data_question":
+        assert dataset_context is not None
+        generated = _answer_data_question(dataset_context)
+    else:
+        generated = await _generate_or_raise(
+            request,
+            conversation_id,
+            conversation_history,
+            db,
+        )
     assistant_message = _store_message(
         db,
         conversation_id=conversation_id,
         title=first_record.title,
         role="assistant",
         content=generated,
-        metadata=request.model_dump(exclude={"conversation_id", "prompt"}, exclude_none=True),
-        is_ai_generated=True,
+        metadata=_generation_metadata(
+            request,
+            user_product_details=user_product_details,
+        ),
+        is_ai_generated=request.task != "data_question",
     )
     return RegenerateContentResponse(
         conversation_id=conversation_id,
         assistant_message=_message(assistant_message),
-        model=getattr(generated, "model", settings.groq_model),
+        model=(
+            "active-dataset"
+            if request.task == "data_question"
+            else getattr(generated, "model", settings.groq_model)
+        ),
     )

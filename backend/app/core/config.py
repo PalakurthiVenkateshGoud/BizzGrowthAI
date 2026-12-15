@@ -23,10 +23,27 @@ MAX_ASSISTANT_HISTORY_MESSAGES = 20
 MAX_ASSISTANT_HISTORY_CHARS = 24_000
 
 
+def _boolean_setting(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes"}:
+        return True
+    if normalized in {"0", "false", "no"}:
+        return False
+    raise ValueError(f"{name} must be true or false.")
+
+
 @dataclass(frozen=True)
 class Settings:
     app_name: str = os.getenv("APP_NAME", "BizzGrowth AI API")
     environment: str = os.getenv("ENVIRONMENT", "development")
+    session_cookie_secure: bool = _boolean_setting(
+        "SESSION_COOKIE_SECURE",
+        os.getenv("ENVIRONMENT", "development").strip().lower()
+        not in {"development", "test"},
+    )
     database_url: str = os.getenv("DATABASE_URL", "sqlite:///./bizzgrowth.db")
     api_prefix: str = os.getenv("API_PREFIX", "/api")
     groq_api_key: str = os.getenv("GROQ_API_KEY", "").strip()

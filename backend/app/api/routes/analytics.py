@@ -20,6 +20,7 @@ from app.schemas.analytics import (
     FollowUpAnalyticsResponse,
     LeadAnalyticsResponse,
     ProductAnalyticsResponse,
+    RevenueAnalyticsResponse,
 )
 from app.services.analytics import (
     AnalyticsDateRange,
@@ -32,6 +33,7 @@ from app.services.analytics import (
     followup_analytics,
     lead_analytics,
     product_analytics,
+    revenue_analytics,
     unavailable_analytics,
 )
 from app.services.groq import (
@@ -151,6 +153,18 @@ def get_customer_analytics(
         raise _invalid_parameters(exc) from exc
 
 
+@router.get("/analytics/revenue", response_model=RevenueAnalyticsResponse)
+def get_revenue_analytics(
+    query: AnalyticsQuery = Depends(parse_analytics_query),
+    db: Session = Depends(get_db),
+) -> dict:
+    _validate_dataset_version(db, query.dataset_version_id)
+    try:
+        return revenue_analytics(db, _filters(query))
+    except AnalyticsValidationError as exc:
+        raise _invalid_parameters(exc) from exc
+
+
 @router.get("/analytics/customers/intelligence", response_model=CustomerIntelligenceResponse)
 def get_customer_intelligence(
     query: AnalyticsQuery = Depends(parse_analytics_query),
@@ -186,7 +200,7 @@ async def get_customer_recommendations(
                 "recommendation": None,
                 "model": None,
                 "limitations": [
-                    "No eligible non-demo Customer records are available.",
+                    "No eligible customers in the active dataset are available.",
                     "Repeat purchase, activity, retention, churn, engagement, "
                     "measured sentiment, and verified lifetime value remain unavailable.",
                 ],

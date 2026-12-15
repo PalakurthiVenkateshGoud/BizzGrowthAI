@@ -5,7 +5,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.database.connection import Base
-from app.models import Campaign, Customer, FollowUp, Lead, Product
+from app.models import Campaign, Customer, FollowUp, Lead, Product, Transaction
 from app.services.analytics import (
     AnalyticsDateRange,
     AnalyticsFilters,
@@ -17,6 +17,7 @@ from app.services.analytics import (
     followup_analytics,
     lead_analytics,
     product_analytics,
+    revenue_analytics,
 )
 
 
@@ -171,11 +172,67 @@ def test_empty_and_insufficient_states_do_not_invent_values(analytics_db):
 
     assert snapshot["leads"]["scope"]["status"] == "insufficient_data"
     assert snapshot["customers"]["scope"]["status"] == "insufficient_data"
+    assert snapshot["all_time_customers"]["status"] == "insufficient_data"
     assert snapshot["products"]["scope"]["status"] == "insufficient_data"
     assert snapshot["campaigns"]["scope"]["status"] == "insufficient_data"
     assert snapshot["follow_ups"]["scope"]["status"] == "insufficient_data"
+    assert snapshot["revenue"]["scope"]["status"] == "insufficient_data"
     assert snapshot["leads"]["conversion_outcome"]["conversion_rate_percent"] is None
     assert snapshot["unavailable"]["status"] == "unavailable"
+
+
+def test_revenue_uses_completed_and_refunded_persisted_transactions(analytics_db):
+    customer = Customer(
+        name="Synthetic customer",
+        email="customer@example.test",
+        is_demo=False,
+    )
+    analytics_db.add(customer)
+    analytics_db.flush()
+    analytics_db.add_all([
+        Transaction(
+            reference="ORDER-001",
+            customer_id=customer.id,
+            amount="120.00",
+            currency="USD",
+            status="completed",
+            occurred_at=datetime(2026, 3, 10, 12, 0),
+        ),
+        Transaction(
+            reference="ORDER-002",
+            customer_id=customer.id,
+            amount="20.00",
+            currency="USD",
+            status="refunded",
+            occurred_at=datetime(2026, 3, 11, 12, 0),
+        ),
+        Transaction(
+            reference="ORDER-003",
+            customer_id=customer.id,
+            amount="70.00",
+            currency="USD",
+            status="pending",
+            occurred_at=datetime(2026, 3, 12, 12, 0),
+        ),
+    ])
+    analytics_db.commit()
+
+    result = revenue_analytics(
+        analytics_db,
+        AnalyticsFilters(
+            date_range=AnalyticsDateRange(
+                start_date=date(2026, 3, 10),
+                end_date=date(2026, 3, 11),
+            ),
+        ),
+    )
+
+    assert result["scope"] == {"status": "ready", "total": 2}
+    assert result["currency"] == "USD"
+    assert result["gross_sales"] == 120.0
+    assert result["refunds"] == 20.0
+    assert result["net_sales"] == 100.0
+    assert result["currency_breakdown"][0]["transaction_count"] == 2
 
 
 def test_customer_segment_and_stored_value_filters(analytics_db):
@@ -223,6 +280,21 @@ def test_customer_segment_and_stored_value_filters(analytics_db):
 
 
 def test_product_campaign_and_follow_up_filters(analytics_db):
+    lead = Lead(
+        name="Priority Lead",
+        email="priority-lead@example.test",
+        source="Referral",
+        status="new",
+        is_demo=False,
+        created_at=datetime(2026, 1, 2, 8, 0),
+    )
+    customer = Customer(
+        name="Priority Customer",
+        email="priority-customer@example.test",
+        is_demo=False,
+    )
+    analytics_db.add_all([lead, customer])
+    analytics_db.flush()
     analytics_db.add_all([
         Product(
             name="Real Product",
@@ -262,8 +334,17 @@ def test_product_campaign_and_follow_up_filters(analytics_db):
             due_at=datetime(2026, 1, 2, 9, 0),
             status="pending",
             channel="email",
+            customer_id=customer.id,
             is_demo=False,
             created_at=datetime(2026, 1, 2, 8, 0),
+        ),
+        FollowUp(
+            due_at=datetime(2026, 1, 1, 9, 0),
+            status="overdue",
+            channel="phone",
+            lead_id=lead.id,
+            is_demo=False,
+            created_at=datetime(2026, 1, 1, 8, 0),
         ),
     ])
     analytics_db.commit()
@@ -299,6 +380,10 @@ def test_product_campaign_and_follow_up_filters(analytics_db):
     assert follow_ups["scope"]["total"] == 1
     assert follow_ups["status_distribution"] == [
         {"value": "pending", "count": 1}
+    ]
+    assert [item["contact_name"] for item in follow_ups["priority_items"]] == [
+        "Priority Lead",
+        "Priority Customer",
     ]
 
 

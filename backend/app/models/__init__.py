@@ -17,6 +17,7 @@ from app.models.entities import (
     SocialPost,
     SocialPostImage,
     SourceRow,
+    Transaction,
     UploadedFile,
 )
 
@@ -24,6 +25,7 @@ __all__ = [
     "Lead",
     "Customer",
     "Product",
+    "Transaction",
     "Campaign",
     "CampaignImage",
     "SocialPost",

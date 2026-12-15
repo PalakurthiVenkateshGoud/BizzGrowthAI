@@ -2,7 +2,6 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
-from app.database.seed import seed_database
 from app.models import (
     BusinessSetting,
     Campaign,
@@ -14,11 +13,6 @@ from app.models import (
 )
 
 router = APIRouter()
-
-
-@router.post("/seed")
-def seed(db: Session = Depends(get_db)):
-    return {"seeded": True, "data_type": "demo", **seed_database(db)}
 
 
 @router.get("/seed/status")

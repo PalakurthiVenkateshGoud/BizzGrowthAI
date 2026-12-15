@@ -1,0 +1,101 @@
+name,email,phone,segment,lifetime_value,sentiment,city,state,country
+Avery Bennett 001,customer001@example.com,+1-202-555-0100,New,17.35,Positive,Portland,Oregon,United States
+Jordan Foster 002,customer002@example.com,+1-202-555-0101,Returning,34.70,Neutral,Madison,Wisconsin,United States
+Morgan Hayes 003,customer003@example.com,+1-202-555-0102,Loyal,52.05,Negative,Raleigh,North Carolina,United States
+Taylor Morgan 004,customer004@example.com,+1-202-555-0103,Wholesale,69.40,Positive,Tempe,Arizona,United States
+Riley Reed 005,customer005@example.com,+1-202-555-0104,New,86.75,Neutral,Boulder,Colorado,United States
+Casey Brooks 006,customer006@example.com,+1-202-555-0105,Returning,104.10,Negative,Tampa,Florida,United States
+Quinn Perry 007,customer007@example.com,+1-202-555-0106,Loyal,121.45,Positive,Albany,New York,United States
+Cameron Bailey 008,customer008@example.com,+1-202-555-0107,Wholesale,138.80,Neutral,Plano,Texas,United States
+Reese Ward 009,customer009@example.com,+1-202-555-0108,New,156.15,Negative,Salem,Oregon,United States
+Parker Cole 010,customer010@example.com,+1-202-555-0109,Returning,173.50,Positive,Irvine,California,United States
+Avery Foster 011,customer011@example.com,+1-202-555-0110,Loyal,190.85,Neutral,Portland,Oregon,United States
+Jordan Hayes 012,customer012@example.com,+1-202-555-0111,Wholesale,208.20,Negative,Madison,Wisconsin,United States
+Morgan Morgan 013,customer013@example.com,+1-202-555-0112,New,225.55,Positive,Raleigh,North Carolina,United States
+Taylor Reed 014,customer014@example.com,+1-202-555-0113,Returning,242.90,Neutral,Tempe,Arizona,United States
+Riley Brooks 015,customer015@example.com,+1-202-555-0114,Loyal,260.25,Negative,Boulder,Colorado,United States
+Casey Perry 016,customer016@example.com,+1-202-555-0115,Wholesale,277.60,Positive,Tampa,Florida,United States
+Quinn Bailey 017,customer017@example.com,+1-202-555-0116,New,294.95,Neutral,Albany,New York,United States
+Cameron Ward 018,customer018@example.com,+1-202-555-0117,Returning,312.30,Negative,Plano,Texas,United States
+Reese Cole 019,customer019@example.com,+1-202-555-0118,Loyal,329.65,Positive,Salem,Oregon,United States
+Parker Bennett 020,customer020@example.com,+1-202-555-0119,Wholesale,347.00,Neutral,Irvine,California,United States
+Avery Hayes 021,customer021@example.com,+1-202-555-0120,New,364.35,Negative,Portland,Oregon,United States
+Jordan Morgan 022,customer022@example.com,+1-202-555-0121,Returning,381.70,Positive,Madison,Wisconsin,United States
+Morgan Reed 023,customer023@example.com,+1-202-555-0122,Loyal,399.05,Neutral,Raleigh,North Carolina,United States
+Taylor Brooks 024,customer024@example.com,+1-202-555-0123,Wholesale,416.40,Negative,Tempe,Arizona,United States
+Riley Perry 025,customer025@example.com,+1-202-555-0124,New,433.75,Positive,Boulder,Colorado,United States
+Casey Bailey 026,customer026@example.com,+1-202-555-0125,Returning,451.10,Neutral,Tampa,Florida,United States
+Quinn Ward 027,customer027@example.com,+1-202-555-0126,Loyal,468.45,Negative,Albany,New York,United States
+Cameron Cole 028,customer028@example.com,+1-202-555-0127,Wholesale,485.80,Positive,Plano,Texas,United States
+Reese Bennett 029,customer029@example.com,+1-202-555-0128,New,503.15,Neutral,Salem,Oregon,United States
+Parker Foster 030,customer030@example.com,+1-202-555-0129,Returning,520.50,Negative,Irvine,California,United States
+Avery Morgan 031,customer031@example.com,+1-202-555-0130,Loyal,537.85,Positive,Portland,Oregon,United States
+Jordan Reed 032,customer032@example.com,+1-202-555-0131,Wholesale,555.20,Neutral,Madison,Wisconsin,United States
+Morgan Brooks 033,customer033@example.com,+1-202-555-0132,New,572.55,Negative,Raleigh,North Carolina,United States
+Taylor Perry 034,customer034@example.com,+1-202-555-0133,Returning,589.90,Positive,Tempe,Arizona,United States
+Riley Bailey 035,customer035@example.com,+1-202-555-0134,Loyal,607.25,Neutral,Boulder,Colorado,United States
+Casey Ward 036,customer036@example.com,+1-202-555-0135,Wholesale,624.60,Negative,Tampa,Florida,United States
+Quinn Cole 037,customer037@example.com,+1-202-555-0136,New,641.95,Positive,Albany,New York,United States
+Cameron Bennett 038,customer038@example.com,+1-202-555-0137,Returning,659.30,Neutral,Plano,Texas,United States
+Reese Foster 039,customer039@example.com,+1-202-555-0138,Loyal,676.65,Negative,Salem,Oregon,United States
+Parker Hayes 040,customer040@example.com,+1-202-555-0139,Wholesale,694.00,Positive,Irvine,California,United States
+Avery Reed 041,customer041@example.com,+1-202-555-0140,New,711.35,Neutral,Portland,Oregon,United States
+Jordan Brooks 042,customer042@example.com,+1-202-555-0141,Returning,728.70,Negative,Madison,Wisconsin,United States
+Morgan Perry 043,customer043@example.com,+1-202-555-0142,Loyal,746.05,Positive,Raleigh,North Carolina,United States
+Taylor Bailey 044,customer044@example.com,+1-202-555-0143,Wholesale,763.40,Neutral,Tempe,Arizona,United States
+Riley Ward 045,customer045@example.com,+1-202-555-0144,New,780.75,Negative,Boulder,Colorado,United States
+Casey Cole 046,customer046@example.com,+1-202-555-0145,Returning,798.10,Positive,Tampa,Florida,United States
+Quinn Bennett 047,customer047@example.com,+1-202-555-0146,Loyal,815.45,Neutral,Albany,New York,United States
+Cameron Foster 048,customer048@example.com,+1-202-555-0147,Wholesale,832.80,Negative,Plano,Texas,United States
+Reese Hayes 049,customer049@example.com,+1-202-555-0148,New,850.15,Positive,Salem,Oregon,United States
+Parker Morgan 050,customer050@example.com,+1-202-555-0149,Returning,867.50,Neutral,Irvine,California,United States
+Avery Brooks 051,customer051@example.com,+1-202-555-0150,Loyal,884.85,Negative,Portland,Oregon,United States
+Jordan Perry 052,customer052@example.com,+1-202-555-0151,Wholesale,902.20,Positive,Madison,Wisconsin,United States
+Morgan Bailey 053,customer053@example.com,+1-202-555-0152,New,919.55,Neutral,Raleigh,North Carolina,United States
+Taylor Ward 054,customer054@example.com,+1-202-555-0153,Returning,936.90,Negative,Tempe,Arizona,United States
+Riley Cole 055,customer055@example.com,+1-202-555-0154,Loyal,954.25,Positive,Boulder,Colorado,United States
+Casey Bennett 056,customer056@example.com,+1-202-555-0155,Wholesale,971.60,Neutral,Tampa,Florida,United States
+Quinn Foster 057,customer057@example.com,+1-202-555-0156,New,988.95,Negative,Albany,New York,United States
+Cameron Hayes 058,customer058@example.com,+1-202-555-0157,Returning,1006.30,Positive,Plano,Texas,United States
+Reese Morgan 059,customer059@example.com,+1-202-555-0158,Loyal,1023.65,Neutral,Salem,Oregon,United States
+Parker Reed 060,customer060@example.com,+1-202-555-0159,Wholesale,1041.00,Negative,Irvine,California,United States
+Avery Perry 061,customer061@example.com,+1-202-555-0160,New,1058.35,Positive,Portland,Oregon,United States
+Jordan Bailey 062,customer062@example.com,+1-202-555-0161,Returning,1075.70,Neutral,Madison,Wisconsin,United States
+Morgan Ward 063,customer063@example.com,+1-202-555-0162,Loyal,1093.05,Negative,Raleigh,North Carolina,United States
+Taylor Cole 064,customer064@example.com,+1-202-555-0163,Wholesale,1110.40,Positive,Tempe,Arizona,United States
+Riley Bennett 065,customer065@example.com,+1-202-555-0164,New,1127.75,Neutral,Boulder,Colorado,United States
+Casey Foster 066,customer066@example.com,+1-202-555-0165,Returning,1145.10,Negative,Tampa,Florida,United States
+Quinn Hayes 067,customer067@example.com,+1-202-555-0166,Loyal,1162.45,Positive,Albany,New York,United States
+Cameron Morgan 068,customer068@example.com,+1-202-555-0167,Wholesale,1179.80,Neutral,Plano,Texas,United States
+Reese Reed 069,customer069@example.com,+1-202-555-0168,New,1197.15,Negative,Salem,Oregon,United States
+Parker Brooks 070,customer070@example.com,+1-202-555-0169,Returning,1214.50,Positive,Irvine,California,United States
+Avery Bailey 071,customer071@example.com,+1-202-555-0170,Loyal,1231.85,Neutral,Portland,Oregon,United States
+Jordan Ward 072,customer072@example.com,+1-202-555-0171,Wholesale,1249.20,Negative,Madison,Wisconsin,United States
+Morgan Cole 073,customer073@example.com,+1-202-555-0172,New,1266.55,Positive,Raleigh,North Carolina,United States
+Taylor Bennett 074,customer074@example.com,+1-202-555-0173,Returning,1283.90,Neutral,Tempe,Arizona,United States
+Riley Foster 075,customer075@example.com,+1-202-555-0174,Loyal,1301.25,Negative,Boulder,Colorado,United States
+Casey Hayes 076,customer076@example.com,+1-202-555-0175,Wholesale,1318.60,Positive,Tampa,Florida,United States
+Quinn Morgan 077,customer077@example.com,+1-202-555-0176,New,1335.95,Neutral,Albany,New York,United States
+Cameron Reed 078,customer078@example.com,+1-202-555-0177,Returning,1353.30,Negative,Plano,Texas,United States
+Reese Brooks 079,customer079@example.com,+1-202-555-0178,Loyal,1370.65,Positive,Salem,Oregon,United States
+Parker Perry 080,customer080@example.com,+1-202-555-0179,Wholesale,1388.00,Neutral,Irvine,California,United States
+Avery Ward 081,customer081@example.com,+1-202-555-0180,New,1405.35,Negative,Portland,Oregon,United States
+Jordan Cole 082,customer082@example.com,+1-202-555-0181,Returning,1422.70,Positive,Madison,Wisconsin,United States
+Morgan Bennett 083,customer083@example.com,+1-202-555-0182,Loyal,1440.05,Neutral,Raleigh,North Carolina,United States
+Taylor Foster 084,customer084@example.com,+1-202-555-0183,Wholesale,1457.40,Negative,Tempe,Arizona,United States
+Riley Hayes 085,customer085@example.com,+1-202-555-0184,New,1474.75,Positive,Boulder,Colorado,United States
+Casey Morgan 086,customer086@example.com,+1-202-555-0185,Returning,1492.10,Neutral,Tampa,Florida,United States
+Quinn Reed 087,customer087@example.com,+1-202-555-0186,Loyal,1509.45,Negative,Albany,New York,United States
+Cameron Brooks 088,customer088@example.com,+1-202-555-0187,Wholesale,1526.80,Positive,Plano,Texas,United States
+Reese Perry 089,customer089@example.com,+1-202-555-0188,New,1544.15,Neutral,Salem,Oregon,United States
+Parker Bailey 090,customer090@example.com,+1-202-555-0189,Returning,1561.50,Negative,Irvine,California,United States
+Avery Cole 091,customer091@example.com,+1-202-555-0190,Loyal,1578.85,Positive,Portland,Oregon,United States
+Jordan Bennett 092,customer092@example.com,+1-202-555-0191,Wholesale,1596.20,Neutral,Madison,Wisconsin,United States
+Morgan Foster 093,customer093@example.com,+1-202-555-0192,New,1613.55,Negative,Raleigh,North Carolina,United States
+Taylor Hayes 094,customer094@example.com,+1-202-555-0193,Returning,1630.90,Positive,Tempe,Arizona,United States
+Riley Morgan 095,customer095@example.com,+1-202-555-0194,Loyal,1648.25,Neutral,Boulder,Colorado,United States
+Casey Reed 096,customer096@example.com,+1-202-555-0195,Wholesale,1665.60,Negative,Tampa,Florida,United States
+Quinn Brooks 097,customer097@example.com,+1-202-555-0196,New,1682.95,Positive,Albany,New York,United States
+Cameron Perry 098,customer098@example.com,+1-202-555-0197,Returning,1700.30,Neutral,Plano,Texas,United States
+Reese Bailey 099,customer099@example.com,+1-202-555-0198,Loyal,1717.65,Negative,Salem,Oregon,United States
+Parker Ward 100,customer100@example.com,+1-202-555-0199,Wholesale,1735.00,Positive,Irvine,California,United States

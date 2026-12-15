@@ -16,6 +16,7 @@ from app.services.groq import (
     GroqTimeoutError,
     GroqUnavailableError,
 )
+from conftest import owned_test_session
 
 
 @pytest.fixture
@@ -34,7 +35,7 @@ def recommendation_client(tmp_path):
 
 
 def add_customer(engine, *, demo=False):
-    with Session(engine) as db:
+    with owned_test_session(engine) as db:
         db.add(Customer(
             name="Demo Customer" if demo else "Real Customer",
             email="demo-customer@example.com" if demo else "real-customer@example.com",
@@ -93,6 +94,10 @@ def test_empty_customer_dataset_returns_insufficient_without_generation(recommen
     assert response.status_code == 200
     assert response.json()["status"] == "insufficient_data"
     assert response.json()["recommendation"] is None
+    assert (
+        "No eligible customers in the active dataset are available."
+        in response.json()["limitations"]
+    )
     assert called is False
 
 
@@ -181,6 +186,39 @@ def test_mocked_groq_rejects_unsupported_purchase_and_churn_claims(monkeypatch):
             prompt="Recommend a next step.",
             context={"customer": {"scope": {"status": "ready", "total": 1}}},
         ))
+
+
+def test_customer_recommendation_retries_unsupported_claim_once(monkeypatch):
+    responses = iter([
+        GeneratedText(
+            "This customer has purchased recently and is at risk of churn.",
+            "test-model",
+        ),
+        GeneratedText(
+            "Review the stored segment label; purchase and churn evidence is unavailable.",
+            "test-model",
+        ),
+    ])
+    calls = 0
+
+    async def generate(_messages, *_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        return next(responses)
+
+    monkeypatch.setattr(groq, "_generate_chat_completion", generate)
+
+    import asyncio
+    result = asyncio.run(groq.generate_customer_recommendations(
+        prompt="Recommend a next step.",
+        context={"customer": {"scope": {"status": "ready", "total": 1}}},
+    ))
+
+    assert str(result) == (
+        "Review the stored segment label; purchase and churn evidence is unavailable."
+    )
+    assert result.model == "test-model"
+    assert calls == 2
 
 
 def test_recommendation_context_is_bounded_and_excludes_customer_identity(monkeypatch):

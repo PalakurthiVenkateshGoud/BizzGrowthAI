@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -183,11 +183,47 @@ class CampaignAnalyticsResponse(BaseModel):
     planned_budget: PlannedBudgetValue
 
 
+class FollowUpPriorityItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    lead_id: int | None
+    customer_id: int | None
+    due_at: datetime
+    status: Literal["pending", "overdue"]
+    priority: Literal["low", "normal", "high", "urgent"]
+    channel: str
+    contact_name: str
+    contact_email: str | None
+
+
 class FollowUpAnalyticsResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     scope: AnalyticsScope
     status_distribution: list[DistributionItem]
+    priority_items: list[FollowUpPriorityItem] = Field(default_factory=list)
+
+
+class RevenueBreakdownItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    currency: str
+    gross_sales: float
+    refunds: float
+    net_sales: float
+    transaction_count: int
+
+
+class RevenueAnalyticsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope: AnalyticsScope
+    currency: str | None
+    gross_sales: float | None
+    refunds: float | None
+    net_sales: float | None
+    currency_breakdown: list[RevenueBreakdownItem]
 
 
 class AnalyticsUnavailable(BaseModel):
@@ -218,7 +254,9 @@ class AnalyticsSnapshotResponse(BaseModel):
     filters: AnalyticsFilterResponse
     leads: LeadAnalyticsResponse
     customers: CustomerAnalyticsResponse
+    all_time_customers: AnalyticsScope
     products: ProductAnalyticsResponse
+    revenue: RevenueAnalyticsResponse
     campaigns: CampaignAnalyticsResponse
     follow_ups: FollowUpAnalyticsResponse
     unavailable: AnalyticsUnavailable

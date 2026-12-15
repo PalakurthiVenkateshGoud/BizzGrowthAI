@@ -1,17 +1,18 @@
 from contextlib import asynccontextmanager
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
 from app.database.connection import init_db, SessionLocal
-from app.database.seed import seed_database
+from app.database.seed import seed_database, seed_demo_dataset
 from app.api.routes.health import router as health_router
 from app.api.routes.leads import router as leads_router
 from app.api.routes.follow_ups import router as follow_ups_router
 from app.api.routes.campaigns import router as campaigns_router
 from app.api.routes.social_posts import router as social_posts_router
+from app.api.routes.transactions import router as transactions_router
 from app.api.routes.assistant import router as assistant_router
 from app.api.routes.resources import router as resources_router
 from app.api.routes.seed_status import router as seed_router
@@ -21,7 +22,8 @@ from app.api.routes.datasets import router as datasets_router
 from app.api.routes.eda import router as eda_router
 from app.api.routes.ml_workflows import router as ml_workflows_router
 from app.api.routes.auth import router as auth_router
-from app.models import Lead
+from app.models import Lead, User
+from app.services.auth import get_current_user
 from app.services.lead_scoring import lead_scoring_model
 
 
@@ -31,6 +33,9 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         seed_database(db)
+        for user in db.query(User).order_by(User.id.asc()).all():
+            seed_demo_dataset(db, user.id)
+        db.commit()
         training_result = lead_scoring_model.train(db)
         if training_result["model_ready"]:
             for lead in db.query(Lead).filter(
@@ -75,16 +80,20 @@ async def database_exception_handler(request: Request, exc: SQLAlchemyError):
 api = APIRouter(prefix=settings.api_prefix)
 api.include_router(health_router)
 api.include_router(auth_router)
-api.include_router(seed_router)
-api.include_router(analytics_router)
-api.include_router(imports_router)
-api.include_router(datasets_router)
-api.include_router(eda_router)
-api.include_router(ml_workflows_router)
-api.include_router(leads_router)
-api.include_router(follow_ups_router)
-api.include_router(campaigns_router)
-api.include_router(social_posts_router)
-api.include_router(assistant_router)
-api.include_router(resources_router)
+for protected_router in (
+    analytics_router,
+    imports_router,
+    datasets_router,
+    eda_router,
+    ml_workflows_router,
+    leads_router,
+    follow_ups_router,
+    campaigns_router,
+    social_posts_router,
+    transactions_router,
+    assistant_router,
+    resources_router,
+    seed_router,
+):
+    api.include_router(protected_router, dependencies=[Depends(get_current_user)])
 app.include_router(api)

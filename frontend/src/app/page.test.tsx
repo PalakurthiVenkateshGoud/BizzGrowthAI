@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import Home, { AssistantScreen, CampaignsScreen, CustomersScreen, DataScreen, SocialPlannerScreen, TodayScreen } from "./page";
+import Home, { AssistantScreen, CampaignsScreen, CustomersScreen, DataScreen, FollowUpsScreen, SocialPlannerScreen, TodayScreen } from "./page";
 
 const conversationA = "00000000-0000-4000-8000-000000000001";
 const conversationB = "00000000-0000-4000-8000-000000000002";
@@ -154,8 +154,20 @@ function makeAnalyticsSnapshot(overrides: Record<string, unknown> = {}) {
         status: "ready",
       },
     },
-    customers: {},
+    customers: {
+      scope: { status: "ready", total: 100 },
+      segment_distribution: [],
+    },
+    all_time_customers: { status: "ready", total: 100 },
     products: {},
+    revenue: {
+      scope: { status: "insufficient_data", total: 0 },
+      currency: null,
+      gross_sales: null,
+      refunds: null,
+      net_sales: null,
+      currency_breakdown: [],
+    },
     campaigns: {
       scope: { status: "ready", total: 2 },
     },
@@ -165,11 +177,12 @@ function makeAnalyticsSnapshot(overrides: Record<string, unknown> = {}) {
         { value: "pending", count: 1 },
         { value: "overdue", count: 1 },
       ],
+      priority_items: [],
     },
     unavailable: {
       status: "unavailable",
-      reason: "No source-backed transaction records exist.",
-      metrics: ["revenue", "gross_sales", "net_sales"],
+      reason: "Some commerce metrics need additional source-backed records or definitions.",
+      metrics: ["units_sold", "product_sales"],
     },
     ...overrides,
   };
@@ -318,7 +331,7 @@ describe("Customer Intelligence", () => {
 
     expect(await screen.findByText("Stored customer segments")).toBeInTheDocument();
     expect(screen.getByText("Engaged: 2")).toBeInTheDocument();
-    expect(screen.getByText("Eligible non-demo customers")).toBeInTheDocument();
+    expect(screen.getByText("Eligible customers in the active dataset")).toBeInTheDocument();
     expect(screen.getByText("2")).toBeInTheDocument();
     expect(screen.getByText(/stored lifetime value/i)).toBeInTheDocument();
     expect(screen.getByText(/currency unavailable/i)).toBeInTheDocument();
@@ -385,7 +398,7 @@ describe("Customer Intelligence", () => {
 
     render(<CustomersScreen />);
 
-    expect(await screen.findByText("No eligible non-demo segment data is available.")).toBeInTheDocument();
+    expect(await screen.findByText("No customer segment data is available in the active dataset.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Get recommendations" })).toBeDisabled();
   });
 
@@ -426,7 +439,7 @@ describe("Customer Intelligence", () => {
           status: "insufficient_data",
           recommendation: null,
           model: null,
-          limitations: ["No eligible non-demo Customer records are available."],
+          limitations: ["No eligible customers in the active dataset are available."],
         });
       }
       return jsonResponse({ detail: "Unexpected request" }, 404);
@@ -498,6 +511,96 @@ describe("Customer Intelligence", () => {
   });
 });
 
+describe("Home authentication", () => {
+  it("shows sign-in and makes no protected requests when no session exists", async () => {
+    const requestedPaths: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      requestedPaths.push(path);
+      return jsonResponse({ detail: "Authentication required" }, 401);
+    }));
+
+    render(<Home />);
+
+    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+    expect(requestedPaths).toContain("/auth/me");
+    expect(requestedPaths).not.toContain("/leads");
+    expect(requestedPaths).not.toContain("/datasets");
+  });
+
+  it("verifies the session after login and sends cookies on API requests", async () => {
+    const requested: Array<{ path: string; credentials?: RequestCredentials }> = [];
+    let sessionChecks = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      requested.push({ path, credentials: init?.credentials });
+      if (path === "/auth/me") {
+        sessionChecks += 1;
+        if (sessionChecks === 1) {
+          return jsonResponse({ detail: "Authentication required" }, 401);
+        }
+        return jsonResponse({
+          id: 1,
+          email: "owner@example.com",
+          display_name: "Workspace Owner",
+          is_active: true,
+        });
+      }
+      if (path === "/auth/login") return jsonResponse({ user: {} });
+      if (path === "/leads" || path === "/leads/prioritized") return jsonResponse([]);
+      if (path === "/leads/model/status") {
+        return jsonResponse({ status: "not_trained", model_ready: false });
+      }
+      if (path === "/datasets") return jsonResponse([]);
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(<Home />);
+    await screen.findByRole("heading", { name: "Welcome back" });
+    fireEvent.change(screen.getByLabelText("Email address"), {
+      target: { value: "owner@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "long-secure-password" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
+
+    expect(await screen.findByText("Workspace Owner")).toBeInTheDocument();
+    expect(sessionChecks).toBe(2);
+    expect(requested.filter((request) => (
+      request.path === "/auth/me" || request.path === "/auth/login" || request.path === "/leads"
+    )).every((request) => request.credentials === "include")).toBe(true);
+  });
+
+  it("returns to sign-in when a protected request reports an expired session", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      if (path === "/auth/me") {
+        return jsonResponse({
+          id: 1,
+          email: "owner@example.com",
+          display_name: "Workspace Owner",
+          is_active: true,
+        });
+      }
+      if (path === "/leads") {
+        return jsonResponse({ detail: "Session is invalid or expired." }, 401);
+      }
+      if (path === "/leads/prioritized") return jsonResponse([]);
+      if (path === "/leads/model/status") return jsonResponse({ status: "not_trained" });
+      if (path === "/datasets") return jsonResponse([]);
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(<Home />);
+
+    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+  });
+});
+
 describe("Phase 11 Data screen", () => {
   it("trains through the workflow endpoint and refreshes lead and dataset state", async () => {
     const captured: Array<{ path: string; method: string }> = [];
@@ -505,6 +608,14 @@ describe("Phase 11 Data screen", () => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       const path = url.pathname.replace(/^\/api/, "");
       captured.push({ path: `${path}${url.search}`, method: init?.method ?? "GET" });
+      if (path === "/auth/me") {
+        return jsonResponse({
+          id: 1,
+          email: "owner@example.com",
+          display_name: "Workspace Owner",
+          is_active: true,
+        });
+      }
       if (path === "/leads") return jsonResponse([]);
       if (path === "/leads/prioritized") return jsonResponse([]);
       if (path === "/leads/model/status") {
@@ -565,7 +676,7 @@ describe("Phase 11 Data screen", () => {
 
     render(<Home />);
 
-    const dataNavigation = screen.getAllByRole("button", { name: "Data" })[0];
+    const dataNavigation = (await screen.findAllByRole("button", { name: "Data" }))[0];
     fireEvent.click(dataNavigation);
 
     await screen.findByRole("option", { name: "Imported Dataset · Active" });
@@ -578,8 +689,11 @@ describe("Phase 11 Data screen", () => {
       });
     });
     await waitFor(() => {
-      expect(captured.some((request) => request.path === "/leads" && request.method === "GET")).toBe(true);
-      expect(captured.some((request) => request.path === "/leads/prioritized?limit=5" && request.method === "GET")).toBe(true);
+      expect(captured.some((request) => (
+        (request.path === "/leads" || request.path.startsWith("/leads?"))
+        && request.method === "GET"
+      ))).toBe(true);
+      expect(captured.some((request) => request.path.startsWith("/leads/prioritized?limit=5") && request.method === "GET")).toBe(true);
       expect(captured.some((request) => request.path === "/datasets/1" && request.method === "GET")).toBe(true);
       expect(captured.some((request) => request.path === "/datasets/1/eda" && request.method === "GET")).toBe(true);
       expect(captured.some((request) => request.path === "/ml/workflows" && request.method === "GET")).toBe(true);
@@ -842,6 +956,62 @@ describe("Phase 11 Data screen", () => {
       expect(onImportSuccess).toHaveBeenCalledWith(1, 11);
     });
   });
+
+  it("previews associated records with the append-to-active option", async () => {
+    let previewUrl: URL | null = null;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      if (path === "/datasets") return jsonResponse([]);
+      if (path === "/ml/workflows") return jsonResponse([]);
+      if (path === "/imports/preview" && init?.method === "POST") {
+        previewUrl = url;
+        return jsonResponse({
+          batch_id: 12,
+          idempotency_key: "append-batch",
+          category: "transactions",
+          detected_category: "transactions",
+          original_name: "transactions.csv",
+          file_format: "csv",
+          sheet_name: null,
+          mapped_columns: {},
+          unmapped_columns: [],
+          missing_required_columns: [],
+          valid_row_count: 1,
+          invalid_row_count: 0,
+          duplicate_row_count: 0,
+          expected_effects: { create: 1, reject: 0, duplicate: 0 },
+          rows: [],
+        });
+      }
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(<DataScreen
+      showToast={vi.fn()}
+      modelStatus={null}
+      training={false}
+      onTrain={vi.fn(async () => true)}
+      datasetVersionId={11}
+    />);
+
+    fireEvent.change(screen.getByLabelText("Business category"), {
+      target: { value: "transactions" },
+    });
+    fireEvent.click(screen.getByLabelText("Append to the active dataset version"));
+    const file = new File([
+      "reference,customer_email,amount,status,transaction_date\n"
+      + "ORDER-001,customer@example.com,125.50,completed,2026-03-17",
+    ], "transactions.csv", { type: "text/csv" });
+    fireEvent.change(await screen.findByLabelText("Choose a CSV or XLSX file"), {
+      target: { files: [file] },
+    });
+
+    expect(await screen.findByText("Preview summary")).toBeInTheDocument();
+    const capturedPreviewUrl = previewUrl as URL | null;
+    expect(capturedPreviewUrl?.searchParams.get("category")).toBe("transactions");
+    expect(capturedPreviewUrl?.searchParams.get("append_to_active")).toBe("true");
+  });
 });
 
 describe("Today analytics dashboard", () => {
@@ -866,35 +1036,61 @@ describe("Today analytics dashboard", () => {
 
     render(<TodayScreen setActive={vi.fn()} prioritizedLeads={[]} datasetVersionId={11} />);
 
-    await screen.findByText("Unavailable");
-    await waitFor(() => expect(requests).toHaveLength(3));
+    await screen.findByText("$0.00");
+    await waitFor(() => expect(requests).toHaveLength(5));
 
-    const snapshotRequest = requests.find((url) => url.pathname.endsWith("/analytics"));
+    const snapshotRequest = requests.find((url) =>
+      url.pathname.endsWith("/analytics") && url.searchParams.has("start_date"),
+    );
+    const allTimeRequest = requests.find((url) =>
+      url.pathname.endsWith("/analytics") && !url.searchParams.has("start_date"),
+    );
     const campaignRequest = requests.find((url) => url.pathname.endsWith("/analytics/campaigns"));
-    const followUpRequest = requests.find((url) => url.pathname.endsWith("/analytics/follow-ups"));
+    const pendingRequest = requests.find((url) =>
+      url.pathname.endsWith("/analytics/follow-ups") &&
+      url.searchParams.get("status") === "pending",
+    );
+    const overdueRequest = requests.find((url) =>
+      url.pathname.endsWith("/analytics/follow-ups") &&
+      url.searchParams.get("status") === "overdue",
+    );
 
     expect(snapshotRequest?.searchParams.get("start_date")).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(snapshotRequest?.searchParams.get("end_date")).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(snapshotRequest?.searchParams.get("limit")).toBe("500");
+    expect(allTimeRequest?.searchParams.get("limit")).toBe("500");
     expect(campaignRequest?.searchParams.get("status")).toBe("active");
-    expect(followUpRequest?.searchParams.get("status")).toBe("pending");
+    expect(pendingRequest?.searchParams.get("status")).toBe("pending");
+    expect(overdueRequest?.searchParams.get("status")).toBe("overdue");
     expect(snapshotRequest?.searchParams.get("dataset_version_id")).toBe("11");
+    expect(allTimeRequest?.searchParams.get("dataset_version_id")).toBe("11");
     expect(campaignRequest?.searchParams.get("dataset_version_id")).toBe("11");
-    expect(followUpRequest?.searchParams.get("dataset_version_id")).toBe("11");
+    expect(pendingRequest?.searchParams.get("dataset_version_id")).toBe("11");
+    expect(overdueRequest?.searchParams.get("dataset_version_id")).toBe("11");
   });
 
   it("shows a loading state before analytics responses resolve", async () => {
-    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => {
-      window.setTimeout(() => resolve(jsonResponse(makeAnalyticsSnapshot())), 50);
-    })));
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      const response = path === "/analytics"
+        ? makeAnalyticsSnapshot()
+        : { scope: { status: "insufficient_data", total: 0 }, status_distribution: [] };
+      return new Promise<Response>((resolve) => {
+        window.setTimeout(() => resolve(jsonResponse(response)), 50);
+      });
+    }));
 
     render(<TodayScreen setActive={vi.fn()} prioritizedLeads={[]} />);
 
     expect(screen.getByText("Loading analytics…")).toBeInTheDocument();
-    await screen.findByText("Unavailable");
+    await waitFor(() => {
+      expect(screen.getByText("Revenue").closest(".summary-tile"))
+        .toHaveTextContent("$0.00");
+    });
   });
 
-  it("renders persisted analytics and explicitly unavailable revenue", async () => {
+  it("renders persisted analytics and avoids inventing unavailable revenue", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       const path = url.pathname.replace(/^\/api/, "");
@@ -913,14 +1109,167 @@ describe("Today analytics dashboard", () => {
 
     render(<TodayScreen setActive={vi.fn()} prioritizedLeads={[]} />);
 
-    expect(await screen.findByText("Unavailable")).toBeInTheDocument();
-    expect(screen.getByText("No transaction source")).toBeInTheDocument();
-    const newLeadTile = screen.getByText("New leads").closest(".summary-tile");
-    expect(newLeadTile).toHaveTextContent("2");
+    expect(await screen.findByText("$0.00")).toBeInTheDocument();
+    expect(screen.getByText("No completed or refunded transactions")).toBeInTheDocument();
+    const leadTile = screen.getByText("Total Leads").closest(".summary-tile");
+    expect(leadTile).toHaveTextContent("3");
+    expect(leadTile).toHaveTextContent("2 new in the latest 30 days");
+    const customerTile = screen.getByText("Customers").closest(".summary-tile");
+    expect(customerTile).toHaveTextContent("100");
     expect(screen.getByText("50.00%")).toBeInTheDocument();
     const activeCampaignTile = screen.getByText("Active campaigns").closest(".summary-tile");
     expect(activeCampaignTile).toHaveTextContent("2");
     expect(screen.getByText("Website")).toBeInTheDocument();
+  });
+
+  it("renders the seeded demo dashboard values from persisted analytics", async () => {
+    const recentSnapshot = makeAnalyticsSnapshot({
+      leads: {
+        ...makeAnalyticsSnapshot().leads,
+        status_distribution: [{ value: "new", count: 325 }],
+      },
+    });
+    const allTimeSnapshot = makeAnalyticsSnapshot({
+      leads: {
+        ...makeAnalyticsSnapshot().leads,
+        scope: { status: "ready", total: 15045 },
+        conversion_outcome: {
+          converted: 4005,
+          lost: 6005,
+          denominator: 10010,
+          conversion_rate_percent: 40.00999,
+          status: "ready",
+        },
+      },
+      all_time_customers: { status: "ready", total: 8420 },
+      revenue: {
+        scope: { status: "ready", total: 54 },
+        currency: "USD",
+        gross_sales: 43200,
+        refunds: 2691,
+        net_sales: 40509,
+        currency_breakdown: [{
+          currency: "USD",
+          gross_sales: 43200,
+          refunds: 2691,
+          net_sales: 40509,
+          transaction_count: 54,
+        }],
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      if (path === "/analytics") {
+        return jsonResponse(url.searchParams.has("start_date")
+          ? recentSnapshot
+          : allTimeSnapshot);
+      }
+      if (path === "/analytics/campaigns") {
+        return jsonResponse({ scope: { status: "ready", total: 7 } });
+      }
+      if (path === "/analytics/follow-ups") {
+        const pending = url.searchParams.get("status") === "pending";
+        return jsonResponse({
+          scope: { status: "ready", total: pending ? 131 : 4 },
+          status_distribution: [],
+        });
+      }
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(<TodayScreen setActive={vi.fn()} prioritizedLeads={[]} datasetVersionId={11} />);
+
+    expect(await screen.findByText("DEMO DATA")).toBeInTheDocument();
+    expect(screen.getByText("Total Leads").closest(".summary-tile"))
+      .toHaveTextContent("15,045");
+    expect(screen.getByText("Total Leads").closest(".summary-tile"))
+      .toHaveTextContent("325 new in the latest 30 days");
+    expect(screen.getByText("Customers").closest(".summary-tile"))
+      .toHaveTextContent("8,420");
+    expect(screen.getByText("$40,509.00")).toBeInTheDocument();
+    expect(screen.getByText("40.01%")).toBeInTheDocument();
+    expect(screen.getByText("Active campaigns").closest(".summary-tile"))
+      .toHaveTextContent("7");
+    expect(screen.getByText("Pending follow-ups").closest(".summary-tile"))
+      .toHaveTextContent("131");
+  });
+
+  it("creates a customer follow-up scoped to the active dataset version", async () => {
+    const requests: CapturedRequest[] = [];
+    const customer = {
+      id: 101,
+      name: "Elena Brooks",
+      email: "elena.brooks@example.test",
+      is_demo: false,
+    };
+    const createdFollowUp = {
+      id: 21,
+      lead_id: null,
+      customer_id: customer.id,
+      due_at: "2099-01-02T10:00:00+00:00",
+      status: "pending",
+      channel: "in_person",
+      message: null,
+      ai_generated: false,
+      is_demo: false,
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = input instanceof Request ? input.url : String(input);
+      const url = new URL(rawUrl);
+      const path = url.pathname.replace(/^\/api/, "");
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string"
+        ? JSON.parse(init.body) as Record<string, unknown>
+        : undefined;
+      requests.push({ path, method, search: url.searchParams, body });
+
+      if (path === "/customers") return jsonResponse([customer]);
+      if (path === "/follow-ups/groq/status") {
+        return jsonResponse({
+          provider: "groq",
+          available: true,
+          model: "test-model",
+          message: "Ready for test requests.",
+        });
+      }
+      if (path === "/follow-ups" && method === "POST") return jsonResponse(createdFollowUp, 201);
+      if (path === "/follow-ups") return jsonResponse([createdFollowUp]);
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(
+      <FollowUpsScreen
+        leads={[]}
+        datasetVersionId={11}
+        showToast={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(await screen.findByLabelText("Contact type"), {
+      target: { value: "customer" },
+    });
+    fireEvent.change(await screen.findByLabelText("Customer"), {
+      target: { value: String(customer.id) },
+    });
+    fireEvent.change(screen.getByLabelText("Date and time"), {
+      target: { value: "2099-01-02T10:00" },
+    });
+    fireEvent.change(screen.getByLabelText("Channel"), {
+      target: { value: "in_person" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save reminder" }));
+
+    expect(await screen.findByText("Elena Brooks")).toBeInTheDocument();
+    const customerRequest = requests.find((request) => request.path === "/customers");
+    expect(customerRequest?.search.get("dataset_version_id")).toBe("11");
+    const createRequest = requests.find((request) => request.path === "/follow-ups" && request.method === "POST");
+    expect(createRequest?.body).toMatchObject({
+      customer_id: customer.id,
+      lead_id: null,
+      status: "pending",
+      channel: "in_person",
+    });
   });
 
   it("shows empty source and status states without substituting fabricated values", async () => {
@@ -941,6 +1290,7 @@ describe("Today analytics dashboard", () => {
               status: "insufficient_data",
             },
           },
+          all_time_customers: { status: "insufficient_data", total: 0 },
           follow_ups: {
             scope: { status: "insufficient_data", total: 0 },
             status_distribution: [],
@@ -961,9 +1311,9 @@ describe("Today analytics dashboard", () => {
 
     render(<TodayScreen setActive={vi.fn()} prioritizedLeads={[]} />);
 
-    expect(await screen.findByText("No real lead data for this period.")).toBeInTheDocument();
-    expect(screen.getByText("No real source data for this period.")).toBeInTheDocument();
-    expect(screen.getAllByText("Insufficient data").length).toBeGreaterThanOrEqual(3);
+    expect(await screen.findByText("No leads in the latest 30 days.")).toBeInTheDocument();
+    expect(screen.getByText("No lead sources for this period.")).toBeInTheDocument();
+    expect(screen.queryByText("Insufficient data")).not.toBeInTheDocument();
   });
 
   it("shows an analytics error state when the API cannot load", async () => {
@@ -978,11 +1328,27 @@ describe("Today analytics dashboard", () => {
     expect(screen.getByText("Could not load analytics")).toBeInTheDocument();
   });
 
-  it("uses persisted prioritized leads instead of hardcoded priority names", async () => {
+  it("renders persisted follow-up priorities instead of lead-score priorities", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       const path = url.pathname.replace(/^\/api/, "");
-      if (path === "/analytics") return jsonResponse(makeAnalyticsSnapshot());
+      if (path === "/analytics") return jsonResponse(makeAnalyticsSnapshot({
+        follow_ups: {
+          scope: { status: "ready", total: 1 },
+          status_distribution: [{ value: "pending", count: 1 }],
+          priority_items: [{
+            id: 21,
+            lead_id: null,
+            customer_id: 101,
+            due_at: "2026-03-20T10:00:00",
+            status: "pending",
+            priority: "high",
+            channel: "phone",
+            contact_name: "Synthetic Customer",
+            contact_email: "customer@example.test",
+          }],
+        },
+      }));
       if (path === "/analytics/campaigns") {
         return jsonResponse({ scope: { status: "ready", total: 1 } });
       }
@@ -1011,7 +1377,9 @@ describe("Today analytics dashboard", () => {
       }]}
     />);
 
-    expect(await screen.findByText("Persisted Prospect")).toBeInTheDocument();
+    expect(await screen.findByText("Synthetic Customer")).toBeInTheDocument();
+    expect(screen.getByText(/pending · phone · due/)).toBeInTheDocument();
+    expect(screen.queryByText("Persisted Prospect")).not.toBeInTheDocument();
     expect(screen.queryByText("Priya Reddy")).not.toBeInTheDocument();
   });
 
@@ -1034,7 +1402,7 @@ describe("Today analytics dashboard", () => {
 
     render(<TodayScreen setActive={vi.fn()} prioritizedLeads={[]} />);
 
-    await screen.findByText("Unavailable");
+    await screen.findByText("$0.00");
     expect(screen.queryByText("₹4.82L")).not.toBeInTheDocument();
     expect(screen.queryByText("1,284")).not.toBeInTheDocument();
     expect(screen.queryByText("8.42%")).not.toBeInTheDocument();
@@ -1043,6 +1411,35 @@ describe("Today analytics dashboard", () => {
 });
 
 describe("AI Content Marketing Assistant", () => {
+  it("sends business-data questions with the active dataset version", async () => {
+    const generated = makeGenerationResponse(
+      conversationA,
+      "What is Morgan Lee's customer segment?",
+      "Morgan Lee is in the Loyal segment.",
+    );
+    const requests = installApi({ onGenerate: () => generated });
+    const showToast = vi.fn();
+    render(<AssistantScreen showToast={showToast} datasetVersionId={22} />);
+    await waitForInitialHistory(requests);
+
+    fireEvent.change(screen.getByLabelText("Content task"), {
+      target: { value: "data_question" },
+    });
+    fireEvent.change(screen.getByLabelText("Business data question"), {
+      target: { value: "What is Morgan Lee's customer segment?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Ask about data" }));
+
+    expect(await screen.findByDisplayValue("Morgan Lee is in the Loyal segment."))
+      .toBeInTheDocument();
+    const request = requests.find((item) => item.path === "/assistant/generate");
+    expect(request?.body).toMatchObject({
+      task: "data_question",
+      dataset_version_id: 22,
+      prompt: "What is Morgan Lee's customer segment?",
+    });
+  });
+
   it("sends a generation request and displays the successful response", async () => {
     const generated = makeGenerationResponse(
       conversationA,
@@ -1831,7 +2228,7 @@ type TestCampaign = {
   name: string;
   objective: string;
   platform: "Instagram";
-  status: "draft";
+  status: "draft" | "scheduled" | "active" | "paused" | "completed";
   budget: number;
   content: string | null;
   approved: boolean;
@@ -1902,7 +2299,7 @@ function installCampaignApi(options: CampaignApiOptions = {}): {
   imagesByCampaign: Record<number, TestCampaignImage[]>;
 } {
   const requests: CapturedRequest[] = [];
-  const campaigns = options.campaigns ?? [makeCampaign(1, "FreshBite launch")];
+  const campaigns = [...(options.campaigns ?? [makeCampaign(1, "FreshBite launch")])];
   const imagesByCampaign = Object.fromEntries(
     Object.entries(options.images ?? {}).map(([id, images]) => [id, [...images]]),
   ) as Record<number, TestCampaignImage[]>;
@@ -1917,7 +2314,21 @@ function installCampaignApi(options: CampaignApiOptions = {}): {
       : undefined;
     requests.push({ path, method, search: url.searchParams, body });
 
-    if (path === "/campaigns" && method === "GET") return jsonResponse(campaigns);
+    if (path === "/campaigns" && method === "GET") return jsonResponse([...campaigns]);
+    const campaignMatch = path.match(/^\/campaigns\/(\d+)$/);
+    if (campaignMatch) {
+      const campaignId = Number(campaignMatch[1]);
+      const index = campaigns.findIndex((campaign) => campaign.id === campaignId);
+      if (index < 0) return jsonResponse({ detail: "Campaign not found" }, 404);
+      if (method === "PATCH" && body) {
+        campaigns[index] = { ...campaigns[index], ...body } as TestCampaign;
+        return jsonResponse(campaigns[index]);
+      }
+      if (method === "DELETE") {
+        campaigns.splice(index, 1);
+        return new Response(null, { status: 204 });
+      }
+    }
     const imagesMatch = path.match(/^\/campaigns\/(\d+)\/images(?:\/(\d+)(?:\/(download|regenerate))?)?$/);
     if (imagesMatch) {
       const campaignId = Number(imagesMatch[1]);
@@ -1990,6 +2401,168 @@ async function selectCampaign(name = "FreshBite launch") {
   fireEvent.click(await screen.findByRole("button", { name: new RegExp(name) }));
 }
 
+describe("Campaign status and deletion", () => {
+  it("activates, pauses, and deletes persisted campaigns", async () => {
+    const campaign = {
+      ...makeCampaign(8, "Demo status campaign"),
+      status: "draft" as const,
+    };
+    const { requests } = installCampaignApi({ campaigns: [campaign] });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderCampaigns();
+
+    fireEvent.click(await screen.findByRole("button", {
+      name: "Activate campaign Demo status campaign",
+    }));
+    await screen.findByRole("button", { name: "Pause campaign Demo status campaign" });
+    expect(requests.find((request) =>
+      request.path === "/campaigns/8" && request.method === "PATCH",
+    )?.body).toEqual({ status: "active" });
+
+    fireEvent.click(screen.getByRole("button", {
+      name: "Pause campaign Demo status campaign",
+    }));
+    await screen.findByRole("button", { name: "Activate campaign Demo status campaign" });
+    expect(requests.filter((request) =>
+      request.path === "/campaigns/8" && request.method === "PATCH",
+    ).map((request) => request.body)).toEqual([
+      { status: "active" },
+      { status: "paused" },
+    ]);
+
+    fireEvent.click(screen.getByRole("button", {
+      name: "Delete campaign Demo status campaign",
+    }));
+    await waitFor(() => {
+      expect(screen.queryByText("Demo status campaign")).not.toBeInTheDocument();
+    });
+    expect(requests.some((request) =>
+      request.path === "/campaigns/8" && request.method === "DELETE",
+    )).toBe(true);
+  });
+});
+
+describe("Campaign audience selection", () => {
+  it("loads the active dataset audience and saves linked record IDs", async () => {
+    const requests: CapturedRequest[] = [];
+    const campaign = {
+      id: 8,
+      name: "Synthetic audience campaign",
+      objective: "Increase awareness",
+      platform: "Email",
+      status: "draft",
+      budget: 100,
+      content: JSON.stringify({
+        headlines: ["A synthetic campaign"],
+        marketing_copy: "A draft for review.",
+        calls_to_action: ["Learn more"],
+        hashtags: [],
+        target_audience_suggestion: "Selected active-dataset contacts",
+        strategy: "Review before use.",
+      }),
+      approved: false,
+      is_demo: false,
+      generation_metadata: {
+        campaign_name: "Synthetic audience campaign",
+        business_or_product: "Synthetic business",
+        objective: "Increase awareness",
+        target_audience: "Selected synthetic audience",
+        occasion: "Spring",
+        platform: "Email",
+        budget: 100,
+        tone: "Friendly",
+        audience_customer_ids: [101],
+        audience_lead_ids: [17],
+        dataset_version_id: 22,
+      },
+      created_at: createdAt,
+      updated_at: createdAt,
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string"
+        ? JSON.parse(init.body) as Record<string, unknown>
+        : undefined;
+      requests.push({ path, method, search: url.searchParams, body });
+
+      if (path === "/campaigns" && method === "GET") {
+        return jsonResponse(requests.some((request) => request.path === "/campaigns/generate")
+          ? [campaign]
+          : []);
+      }
+      if (path === "/customers") {
+        return jsonResponse([{
+          id: 101,
+          name: "Synthetic Customer",
+          email: "customer@example.com",
+          is_demo: false,
+        }]);
+      }
+      if (path === "/leads") {
+        return jsonResponse([{
+          id: 17,
+          name: "Synthetic Lead",
+          email: "lead@example.com",
+          source: "Referral",
+          score: 0,
+          engagement_score: 80,
+          status: "interested",
+          classification: "Warm",
+          conversion_probability: null,
+          is_demo: false,
+          is_training_sample: false,
+        }]);
+      }
+      if (path === "/campaigns/generate" && method === "POST") {
+        return jsonResponse({
+          campaign,
+          generated_content: JSON.parse(campaign.content),
+          model: "test-model",
+        }, 201);
+      }
+      if (path === "/campaigns/8/images") return jsonResponse([]);
+      return jsonResponse({ detail: `Unexpected test request: ${method} ${path}` }, 404);
+    }));
+
+    render(<CampaignsScreen showToast={vi.fn()} datasetVersionId={22} />);
+    expect(await screen.findByLabelText("Customer · Synthetic Customer")).toBeInTheDocument();
+    expect(screen.getByLabelText("Lead · Synthetic Lead")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Customer · Synthetic Customer"));
+    fireEvent.click(screen.getByLabelText("Lead · Synthetic Lead"));
+    fireEvent.change(screen.getByLabelText("Campaign name"), {
+      target: { value: "Synthetic audience campaign" },
+    });
+    fireEvent.change(screen.getByLabelText("Business, product or service"), {
+      target: { value: "Synthetic business" },
+    });
+    fireEvent.change(screen.getByLabelText("Target audience"), {
+      target: { value: "Selected synthetic audience" },
+    });
+    fireEvent.change(screen.getByLabelText("Occasion"), {
+      target: { value: "Spring" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate campaign" }));
+
+    await screen.findByText("Linked audience records");
+    const generation = requests.find((request) => request.path === "/campaigns/generate");
+    expect(generation?.body).toMatchObject({
+      audience_customer_ids: [101],
+      audience_lead_ids: [17],
+      dataset_version_id: 22,
+    });
+    expect(requests.some((request) =>
+      request.path === "/customers" && request.search.get("dataset_version_id") === "22",
+    )).toBe(true);
+    expect(requests.some((request) =>
+      request.path === "/leads" && request.search.get("dataset_version_id") === "22",
+    )).toBe(true);
+    expect(screen.getByText("Customer: Synthetic Customer")).toBeInTheDocument();
+    expect(screen.getByText("Lead: Synthetic Lead")).toBeInTheDocument();
+  });
+});
+
 describe("Campaign Images in Campaigns", () => {
   it("shows a loading state then previews the selected campaign's images", async () => {
     let resolveList!: (response: Response) => void;
@@ -2008,7 +2581,7 @@ describe("Campaign Images in Campaigns", () => {
     });
     expect(preview).toHaveAttribute(
       "src",
-      "http://127.0.0.1:8000/api/campaigns/1/images/41",
+      "http://localhost:8000/api/campaigns/1/images/41",
     );
     expect(requests.some((request) => request.path === "/campaigns/1/images")).toBe(true);
   });

@@ -10,7 +10,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
-from app.models import Campaign as CampaignModel, CampaignImage as CampaignImageModel
+from app.models import (
+    Campaign as CampaignModel,
+    CampaignImage as CampaignImageModel,
+    Customer as CustomerModel,
+    Lead as LeadModel,
+)
 from app.schemas.entities import Campaign
 from app.services.campaign_image_storage import (
     CampaignImageStorageError,
@@ -40,7 +45,10 @@ from app.services.image_generation import (
     CloudflareImageTimeoutError,
     generate_campaign_image,
 )
-from app.services.dataset_context import resolve_dataset_context
+from app.services.dataset_context import (
+    build_marketing_dataset_context,
+    resolve_dataset_context,
+)
 
 router = APIRouter()
 CampaignId = Annotated[int, Path(ge=1, le=2_147_483_647)]
@@ -82,6 +90,15 @@ class CampaignGenerationRequest(BaseModel):
     platform: CampaignPlatform
     budget: float = Field(default=0, ge=0, allow_inf_nan=False)
     tone: CampaignTone = "Friendly"
+    audience_customer_ids: list[Annotated[int, Field(ge=1)]] = Field(
+        default_factory=list,
+        max_length=500,
+    )
+    audience_lead_ids: list[Annotated[int, Field(ge=1)]] = Field(
+        default_factory=list,
+        max_length=500,
+    )
+    dataset_version_id: int | None = Field(default=None, ge=1)
 
     @field_validator(
         "campaign_name",
@@ -149,9 +166,22 @@ def _response(
 
 async def _generate_or_raise(
     payload: CampaignGenerationRequest,
+    db: Session,
 ) -> tuple[CampaignGenerationContent, str]:
     try:
-        return await generate_marketing_campaign(**payload.model_dump())
+        generation_parameters = payload.model_dump(
+            exclude={
+                "audience_customer_ids",
+                "audience_lead_ids",
+                "dataset_version_id",
+            },
+        )
+        if payload.dataset_version_id is not None:
+            generation_parameters["dataset_context"] = build_marketing_dataset_context(
+                db,
+                payload.dataset_version_id,
+            )
+        return await generate_marketing_campaign(**generation_parameters)
     except GroqUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except GroqTimeoutError as exc:
@@ -179,6 +209,8 @@ def _saved_generation_request(record: CampaignModel) -> CampaignGenerationReques
         )
     try:
         saved = json.loads(record.generation_metadata)
+        if isinstance(saved, dict):
+            saved.pop("performance_metrics", None)
         return CampaignGenerationRequest.model_validate(saved)
     except (json.JSONDecodeError, ValidationError) as exc:
         raise HTTPException(
@@ -192,6 +224,59 @@ def _campaign_or_404(db: Session, campaign_id: int) -> CampaignModel:
     if record is None:
         raise HTTPException(status_code=404, detail="Campaign not found")
     return record
+
+
+def _validate_campaign_audience(
+    db: Session,
+    payload: CampaignGenerationRequest,
+    dataset_version_id: int | None,
+) -> None:
+    if not payload.audience_customer_ids and not payload.audience_lead_ids:
+        return
+    if dataset_version_id is None:
+        raise HTTPException(
+            status_code=409,
+            detail="An active dataset version is required for a linked campaign audience.",
+        )
+
+    customer_ids = set(payload.audience_customer_ids)
+    if customer_ids:
+        valid_customer_ids = {
+            record.id
+            for record in db.query(CustomerModel.id).filter(
+                CustomerModel.id.in_(customer_ids),
+                CustomerModel.dataset_version_id == dataset_version_id,
+                CustomerModel.is_demo.is_(False),
+            ).all()
+        }
+        if valid_customer_ids != customer_ids:
+            raise HTTPException(
+                status_code=422,
+                detail="Campaign customer audience must belong to the active dataset.",
+            )
+
+    lead_ids = set(payload.audience_lead_ids)
+    if lead_ids:
+        valid_lead_ids = {
+            record.id
+            for record in db.query(LeadModel.id).filter(
+                LeadModel.id.in_(lead_ids),
+                LeadModel.dataset_version_id == dataset_version_id,
+                LeadModel.is_demo.is_(False),
+                LeadModel.is_training_sample.is_(False),
+            ).all()
+        }
+        if valid_lead_ids != lead_ids:
+            raise HTTPException(
+                status_code=422,
+                detail="Campaign lead audience must belong to the active dataset.",
+            )
+
+
+def _campaign_generation_metadata(
+    payload: CampaignGenerationRequest,
+) -> str:
+    return json.dumps(payload.model_dump(), ensure_ascii=False)
 
 
 def _bounded_text(value: object, limit: int) -> str:
@@ -378,7 +463,38 @@ async def generate_campaign(
     response: Response,
     db: Session = Depends(get_db),
 ) -> CampaignGenerationResponse:
-    generated_content, model = await _generate_or_raise(payload)
+    context = resolve_dataset_context(db)
+    if (
+        payload.dataset_version_id is not None
+        and (context is None or context.id != payload.dataset_version_id)
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail="The requested active dataset version was not found.",
+        )
+    if (
+        (payload.audience_customer_ids or payload.audience_lead_ids)
+        and (
+            context is None
+            or context.status != "ready"
+            or not context.is_active
+            or context.dataset is None
+            or not context.dataset.is_active
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Linked campaign audiences require the active ready dataset version.",
+        )
+    _validate_campaign_audience(
+        db,
+        payload,
+        context.id if context is not None else None,
+    )
+    payload = payload.model_copy(update={
+        "dataset_version_id": context.id if context is not None else None,
+    })
+    generated_content, model = await _generate_or_raise(payload, db)
     content = generated_content.model_dump_json()
     if len(content) > 10000:
         raise HTTPException(
@@ -392,11 +508,10 @@ async def generate_campaign(
         status="draft",
         budget=payload.budget,
         content=content,
-        generation_metadata=payload.model_dump_json(),
+        generation_metadata=_campaign_generation_metadata(payload),
         approved=False,
         is_demo=False,
     )
-    context = resolve_dataset_context(db)
     if context is not None:
         record.dataset_version_id = context.id
     db.add(record)
@@ -559,8 +674,10 @@ async def regenerate_campaign(
             status_code=status.HTTP_409_CONFLICT,
             detail="Only unapproved campaign drafts can be regenerated",
         )
-    payload = _saved_generation_request(record)
-    generated_content, model = await _generate_or_raise(payload)
+    payload = _saved_generation_request(record).model_copy(update={
+        "dataset_version_id": record.dataset_version_id,
+    })
+    generated_content, model = await _generate_or_raise(payload, db)
     content = generated_content.model_dump_json()
     if len(content) > 10000:
         raise HTTPException(

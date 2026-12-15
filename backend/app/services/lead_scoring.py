@@ -13,9 +13,11 @@ from sklearn.metrics import (
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.models import Lead
+from app.services.ownership import AUTHENTICATED_USER_ID_KEY
 
 MIN_TOTAL_SAMPLES = 8
 MIN_SAMPLES_PER_OUTCOME = 4
@@ -185,3 +187,28 @@ class LeadScoringModel:
 
 
 lead_scoring_model = LeadScoringModel()
+_scoped_models: dict[tuple[Engine, int, int | None], LeadScoringModel] = {}
+
+
+def model_for_session(
+    db: Session,
+    *,
+    dataset_version_id: int | None = None,
+) -> LeadScoringModel:
+    user_id = db.info.get(AUTHENTICATED_USER_ID_KEY)
+    if not isinstance(user_id, int) and dataset_version_id is None:
+        return lead_scoring_model
+
+    scope_user_id = user_id if isinstance(user_id, int) else 0
+    key = (db.get_bind(), scope_user_id, dataset_version_id)
+    model = _scoped_models.get(key)
+    if model is None:
+        model = LeadScoringModel()
+        _scoped_models[key] = model
+    return model
+
+
+def clear_scoped_models() -> None:
+    for model in _scoped_models.values():
+        model.clear()
+    _scoped_models.clear()

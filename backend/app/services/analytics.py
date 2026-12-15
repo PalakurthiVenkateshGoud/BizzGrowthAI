@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -11,6 +11,7 @@ from app.models import (
     FollowUp,
     Lead,
     Product,
+    Transaction,
 )
 
 MAX_ANALYTICS_LIMIT = 500
@@ -589,21 +590,168 @@ def followup_analytics(
         )
     ]
 
+    priority_query = db.query(FollowUp)
+    priority_query = _apply_dataset_scope(
+        priority_query,
+        FollowUp,
+        filters.dataset_version_id,
+    )
+    priority_query = priority_query.filter(
+        FollowUp.status.in_(("pending", "overdue"))
+    )
+    if not filters.include_demo:
+        priority_query = priority_query.filter(FollowUp.is_demo.is_(False))
+    priority_rows = (
+        priority_query
+        .order_by(
+            case((FollowUp.status == "overdue", 0), else_=1),
+            case(
+                (FollowUp.priority == "urgent", 0),
+                (FollowUp.priority == "high", 1),
+                (FollowUp.priority == "normal", 2),
+                else_=3,
+            ),
+            FollowUp.due_at.asc(),
+            FollowUp.id.asc(),
+        )
+        .limit(min(filters.limit, 5))
+        .all()
+    )
+    lead_ids = {row.lead_id for row in priority_rows if row.lead_id is not None}
+    customer_ids = {row.customer_id for row in priority_rows if row.customer_id is not None}
+    lead_contact_query = _apply_dataset_scope(
+        db.query(Lead),
+        Lead,
+        filters.dataset_version_id,
+    )
+    customer_contact_query = _apply_dataset_scope(
+        db.query(Customer),
+        Customer,
+        filters.dataset_version_id,
+    )
+    lead_contacts = {
+        record.id: (record.name, record.email)
+        for record in lead_contact_query
+        .filter(Lead.id.in_(lead_ids))
+        .all()
+    } if lead_ids else {}
+    customer_contacts = {
+        record.id: (record.name, record.email)
+        for record in customer_contact_query
+        .filter(Customer.id.in_(customer_ids))
+        .all()
+    } if customer_ids else {}
+
     return {
         "scope": _count_state(total, real_total, global_real_total),
         "status_distribution": status_distribution,
+        "priority_items": [
+            {
+                "id": row.id,
+                "lead_id": row.lead_id,
+                "customer_id": row.customer_id,
+                "due_at": row.due_at,
+                "status": row.status,
+                "priority": row.priority,
+                "channel": row.channel,
+                "contact_name": (
+                    lead_contacts.get(row.lead_id, (None, None))[0]
+                    if row.lead_id is not None
+                    else customer_contacts.get(row.customer_id, (None, None))[0]
+                ) or "Unlinked contact",
+                "contact_email": (
+                    lead_contacts.get(row.lead_id, (None, None))[1]
+                    if row.lead_id is not None
+                    else customer_contacts.get(row.customer_id, (None, None))[1]
+                ),
+            }
+            for row in priority_rows
+        ],
+    }
+
+
+def revenue_analytics(
+    db: Session,
+    filters: AnalyticsFilters | None = None,
+) -> dict[str, object]:
+    filters = filters or AnalyticsFilters()
+    global_real_total = int(
+        _apply_dataset_scope(
+            db.query(func.count(Transaction.id)),
+            Transaction,
+            filters.dataset_version_id,
+        )
+        .filter(
+            Transaction.is_demo.is_(False),
+        )
+        .scalar()
+        or 0
+    )
+
+    base_query = _apply_dataset_scope(
+        db.query(Transaction),
+        Transaction,
+        filters.dataset_version_id,
+    )
+    if not filters.include_demo:
+        base_query = base_query.filter(Transaction.is_demo.is_(False))
+    base_query = _apply_range(base_query, Transaction.occurred_at, filters.date_range)
+    total = int(base_query.count())
+
+    real_query = _apply_dataset_scope(
+        db.query(func.count(Transaction.id)),
+        Transaction,
+        filters.dataset_version_id,
+    ).filter(
+        Transaction.is_demo.is_(False),
+    )
+    real_query = _apply_range(real_query, Transaction.occurred_at, filters.date_range)
+    real_total = int(real_query.scalar() or 0)
+
+    completed_amount = func.sum(
+        case((Transaction.status == "completed", Transaction.amount), else_=0)
+    )
+    refund_amount = func.sum(
+        case((Transaction.status == "refunded", Transaction.amount), else_=0)
+    )
+    currency_rows = (
+        base_query.with_entities(
+            Transaction.currency,
+            completed_amount,
+            refund_amount,
+            func.count(Transaction.id),
+        )
+        .filter(Transaction.status.in_(("completed", "refunded")))
+        .group_by(Transaction.currency)
+        .order_by(Transaction.currency.asc())
+        .all()
+    )
+    breakdown = [
+        {
+            "currency": currency,
+            "gross_sales": float(gross or 0),
+            "refunds": float(refunds or 0),
+            "net_sales": float((gross or 0) - (refunds or 0)),
+            "transaction_count": int(count),
+        }
+        for currency, gross, refunds, count in currency_rows
+    ]
+    currency = breakdown[0]["currency"] if len(breakdown) == 1 else None
+    return {
+        "scope": _count_state(total, real_total, global_real_total),
+        "currency": currency,
+        "gross_sales": breakdown[0]["gross_sales"] if currency else None,
+        "refunds": breakdown[0]["refunds"] if currency else None,
+        "net_sales": breakdown[0]["net_sales"] if currency else None,
+        "currency_breakdown": breakdown,
     }
 
 
 def unavailable_analytics() -> dict[str, object]:
     return {
         "status": "unavailable",
-        "reason": "No source-backed transaction, order, sale, refund, or payment records exist.",
+        "reason": "Some commerce metrics need additional source-backed records or definitions.",
         "metrics": [
-            "revenue",
-            "gross_sales",
-            "net_sales",
-            "refunds",
             "units_sold",
             "product_sales",
             "average_order_value",
@@ -680,6 +828,12 @@ def analytics_snapshot(
     filters: AnalyticsFilters | None = None,
 ) -> dict[str, object]:
     filters = filters or AnalyticsFilters()
+    all_time_customer_filters = replace(
+        filters,
+        date_range=AnalyticsDateRange(
+            timezone_name=filters.date_range.timezone_name,
+        ),
+    )
     return {
         "timezone": filters.date_range.timezone_name,
         "date_inclusivity": "[start_date, end_date)",
@@ -694,7 +848,12 @@ def analytics_snapshot(
         },
         "leads": lead_analytics(db, filters),
         "customers": customer_analytics(db, filters),
+        "all_time_customers": customer_analytics(
+            db,
+            all_time_customer_filters,
+        )["scope"],
         "products": product_analytics(db, filters),
+        "revenue": revenue_analytics(db, filters),
         "campaigns": campaign_analytics(db, filters),
         "follow_ups": followup_analytics(db, filters),
         "unavailable": unavailable_analytics(),

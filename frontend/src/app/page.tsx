@@ -102,10 +102,12 @@ type ApiLead = {
   classification: "Hot" | "Warm" | "Cold";
   conversion_probability: number | null;
   is_demo: boolean;
+  is_training_sample: boolean;
 };
 
 type FollowUpStatus = "pending" | "completed" | "overdue" | "cancelled";
 type FollowUpChannel = "email" | "whatsapp" | "phone" | "in_person";
+type FollowUpPriority = "low" | "normal" | "high" | "urgent";
 
 type ApiFollowUp = {
   id: number;
@@ -113,9 +115,16 @@ type ApiFollowUp = {
   customer_id: number | null;
   due_at: string;
   status: FollowUpStatus;
+  priority: FollowUpPriority;
   channel: FollowUpChannel;
   message: string | null;
   ai_generated: boolean;
+  is_demo: boolean;
+};
+type FollowUpCustomer = {
+  id: number;
+  name: string;
+  email: string;
   is_demo: boolean;
 };
 
@@ -173,14 +182,43 @@ type AnalyticsSnapshot = {
       status: "ready" | "insufficient_data";
     };
   };
-  customers: unknown;
+  customers: {
+    scope: AnalyticsScope;
+    segment_distribution: AnalyticsDistributionItem[];
+  };
+  all_time_customers: AnalyticsScope;
   products: unknown;
+  revenue: {
+    scope: AnalyticsScope;
+    currency: string | null;
+    gross_sales: number | null;
+    refunds: number | null;
+    net_sales: number | null;
+    currency_breakdown: Array<{
+      currency: string;
+      gross_sales: number;
+      refunds: number;
+      net_sales: number;
+      transaction_count: number;
+    }>;
+  };
   campaigns: {
     scope: AnalyticsScope;
   };
   follow_ups: {
     scope: AnalyticsScope;
     status_distribution: AnalyticsDistributionItem[];
+    priority_items?: Array<{
+      id: number;
+      lead_id: number | null;
+      customer_id: number | null;
+      due_at: string;
+      status: FollowUpStatus;
+      priority: FollowUpPriority;
+      channel: FollowUpChannel;
+      contact_name: string;
+      contact_email: string | null;
+    }>;
   };
   unavailable: {
     status: "unavailable";
@@ -244,8 +282,26 @@ type CampaignBrief = {
   platform: CampaignPlatform;
   budget: number;
   tone: CampaignTone;
+  audience_customer_ids?: number[];
+  audience_lead_ids?: number[];
+  dataset_version_id?: number;
 };
-type CampaignFormState = Omit<CampaignBrief, "budget"> & { budget: string };
+type CampaignPerformanceMetrics = {
+  reach: number;
+  clicks: number;
+  conversions: number;
+};
+type CampaignGenerationMetadata = CampaignBrief & {
+  performance_metrics?: CampaignPerformanceMetrics;
+};
+type CampaignFormState = Omit<
+  CampaignBrief,
+  "budget" | "audience_customer_ids" | "audience_lead_ids"
+> & {
+  budget: string;
+  audience_customer_ids: number[];
+  audience_lead_ids: number[];
+};
 type CampaignCreative = {
   headlines: string[];
   marketing_copy: string;
@@ -264,7 +320,8 @@ type ApiCampaign = {
   content: string | null;
   approved: boolean;
   is_demo: boolean;
-  generation_metadata: CampaignBrief | null;
+  generation_metadata: CampaignGenerationMetadata | null;
+  performance_metrics: CampaignPerformanceMetrics | null;
   created_at: string;
   updated_at: string;
 };
@@ -286,6 +343,7 @@ type CampaignImage = {
 };
 
 type ContentTask =
+  | "data_question"
   | "social_caption"
   | "promotional_content"
   | "product_description"
@@ -300,6 +358,7 @@ type ContentMetadata = {
   task: ContentTask;
   platform: ContentPlatform;
   tone: ContentTone;
+  dataset_version_id?: number;
   business_type?: string;
   product?: string;
   product_details?: string;
@@ -352,7 +411,15 @@ type ModelStatus = {
   evaluation?: { accuracy: number; precision: number; recall: number; roc_auc: number; evaluation_samples: number };
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000/api";
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api";
+const SESSION_EXPIRED_EVENT = "bizzgrowth-session-expired";
+
+type AuthenticatedUser = {
+  id: number;
+  email: string;
+  display_name: string;
+  is_active: boolean;
+};
 
 class ApiRequestError extends Error {
   constructor(
@@ -368,11 +435,15 @@ class ApiRequestError extends Error {
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
+    credentials: "include",
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
       ...init?.headers,
     },
   });
+  if (response.status === 401 && !path.startsWith("/auth/")) {
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  }
   const body: unknown = response.status === 204 ? undefined : await response.json();
   if (!response.ok) {
     const detail = typeof body === "object" && body !== null && "detail" in body
@@ -391,7 +462,10 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 async function apiBinaryRequest(path: string): Promise<Blob> {
-  const response = await fetch(`${API_BASE}${path}`);
+  const response = await fetch(`${API_BASE}${path}`, { credentials: "include" });
+  if (response.status === 401) {
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  }
   if (!response.ok) {
     let detail = `Request failed (${response.status})`;
     try {
@@ -491,7 +565,11 @@ function Brand({ compact = false }: { compact?: boolean }) {
 export default function Home() {
   const [active, setActive] = useState<NavName>("Today");
   const theme = useSyncExternalStore(subscribeToTheme, getThemeSnapshot, getServerThemeSnapshot);
-  const [loggedIn, setLoggedIn] = useState(true);
+  const [authStatus, setAuthStatus] = useState<
+    "loading" | "authenticated" | "unauthenticated" | "error"
+  >("loading");
+  const [authError, setAuthError] = useState("");
+  const [currentUser, setCurrentUser] = useState<AuthenticatedUser | null>(null);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [prioritizedLeads, setPrioritizedLeads] = useState<Lead[]>([]);
   const [leadsLoading, setLeadsLoading] = useState(true);
@@ -504,6 +582,50 @@ export default function Home() {
   const [search, setSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState("All sources");
   const [toast, setToast] = useState("");
+
+  const requestSession = useCallback(
+    () => apiRequest<AuthenticatedUser>("/auth/me"),
+    [],
+  );
+  const acceptSession = useCallback((user: AuthenticatedUser) => {
+    setCurrentUser(user);
+    setAuthStatus("authenticated");
+  }, []);
+  const rejectSession = useCallback((error: unknown) => {
+    setCurrentUser(null);
+    if (error instanceof ApiRequestError && error.status === 401) {
+      setAuthStatus("unauthenticated");
+    } else {
+      setAuthError(error instanceof Error ? error.message : "Could not verify the session.");
+      setAuthStatus("error");
+    }
+  }, []);
+  const loadSession = useCallback(async () => {
+    try {
+      acceptSession(await requestSession());
+    } catch (error) {
+      rejectSession(error);
+    }
+  }, [acceptSession, rejectSession, requestSession]);
+
+  const verifySession = useCallback(async () => {
+    setAuthStatus("loading");
+    setAuthError("");
+    await loadSession();
+  }, [loadSession]);
+
+  useEffect(() => {
+    void requestSession().then(acceptSession, rejectSession);
+  }, [acceptSession, rejectSession, requestSession]);
+
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      setCurrentUser(null);
+      setAuthStatus("unauthenticated");
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+  }, []);
 
   const refreshLeadData = useCallback(async () => {
     const datasetQuery = activeDatasetVersionId
@@ -531,11 +653,13 @@ export default function Home() {
   }, [activeDatasetVersionId]);
 
   useEffect(() => {
+    if (authStatus !== "authenticated") return;
     const timer = window.setTimeout(() => void refreshLeadData(), 0);
     return () => window.clearTimeout(timer);
-  }, [refreshLeadData]);
+  }, [authStatus, refreshLeadData]);
 
   useEffect(() => {
+    if (authStatus !== "authenticated") return;
     let cancelled = false;
     void apiRequest<Array<{ id: number; is_active: boolean }>>("/datasets")
       .then(async (datasets) => {
@@ -558,7 +682,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [authStatus]);
 
   useEffect(() => {
     if (!toast) return;
@@ -686,8 +810,36 @@ export default function Home() {
     }
   }
 
-  if (!loggedIn) {
-    return <LoginScreen onLogin={() => setLoggedIn(true)} theme={theme} onTheme={toggleTheme} />;
+  if (authStatus === "loading") {
+    return <main className="login-page" role="status">Verifying your session…</main>;
+  }
+  if (authStatus === "error") {
+    return (
+      <main className="login-page">
+        <div className="login-card">
+          <Brand />
+          <div className="login-heading">
+            <h1>Session unavailable</h1>
+            <p>{authError}</p>
+          </div>
+          <button className="primary-button" onClick={() => void verifySession()}>
+            Retry
+          </button>
+        </div>
+      </main>
+    );
+  }
+  if (authStatus === "unauthenticated" || !currentUser) {
+    return (
+      <LoginScreen
+        onLogin={(user) => {
+          setCurrentUser(user);
+          setAuthStatus("authenticated");
+        }}
+        theme={theme}
+        onTheme={toggleTheme}
+      />
+    );
   }
 
   return (
@@ -712,14 +864,26 @@ export default function Home() {
             <span>{theme === "light" ? "Dark mode" : "Light mode"}</span>
           </button>
           <button className="sign-out" onClick={() => {
-            void apiRequest("/auth/logout", { method: "POST" }).finally(() => setLoggedIn(false));
+            void apiRequest("/auth/logout", { method: "POST" })
+              .then(() => {
+                setCurrentUser(null);
+                setAuthStatus("unauthenticated");
+              })
+              .catch((error: unknown) => {
+                if (error instanceof ApiRequestError && error.status === 401) {
+                  setCurrentUser(null);
+                  setAuthStatus("unauthenticated");
+                } else {
+                  showToast(error instanceof Error ? error.message : "Could not sign out.");
+                }
+              });
           }}>
             <LogOut size={17} />
             <span>Sign out</span>
           </button>
           <div className="profile">
             <div className="profile-avatar">BG</div>
-            <div><strong>Business Owner</strong><small>Demo workspace</small></div>
+            <div><strong>{currentUser.display_name}</strong><small>{currentUser.email}</small></div>
           </div>
         </div>
       </aside>
@@ -765,12 +929,38 @@ export default function Home() {
               onDeleteLead={deleteLead}
             />
           )}
-          {active === "Follow-ups" && <FollowUpsScreen leads={leads} showToast={showToast} />}
-          {active === "Customers" && <CustomersScreen />}
-          {active === "Campaigns" && <CampaignsScreen showToast={showToast} />}
-          {active === "Social Planner" && <SocialPlannerScreen showToast={showToast} />}
+          {active === "Follow-ups" && (
+            <FollowUpsScreen
+              key={activeDatasetVersionId ?? "none"}
+              leads={leads}
+              datasetVersionId={activeDatasetVersionId}
+              showToast={showToast}
+            />
+          )}
+          {active === "Customers" && (
+            <CustomersScreen
+              key={activeDatasetVersionId ?? "none"}
+              datasetVersionId={activeDatasetVersionId}
+            />
+          )}
+          {active === "Campaigns" && <CampaignsScreen
+            key={activeDatasetVersionId ?? "none"}
+            showToast={showToast}
+            datasetVersionId={activeDatasetVersionId}
+          />}
+          {active === "Social Planner" && (
+            <SocialPlannerScreen
+              key={activeDatasetVersionId ?? "none"}
+              showToast={showToast}
+              datasetVersionId={activeDatasetVersionId}
+            />
+          )}
           {active === "Assistant" && (
-            <AssistantScreen showToast={showToast} />
+            <AssistantScreen
+              key={activeDatasetVersionId ?? "none"}
+              showToast={showToast}
+              datasetVersionId={activeDatasetVersionId}
+            />
           )}
           {active === "Data" && (
             <DataScreen
@@ -782,6 +972,7 @@ export default function Home() {
                 setDashboardRefreshKey((current) => current + 1);
                 void refreshLeadData();
               }}
+              datasetVersionId={activeDatasetVersionId}
               onDatasetContextChange={(datasetId, datasetVersionId) => {
                 setActiveDatasetVersionId(datasetVersionId);
                 setDashboardRefreshKey((current) => current + 1);
@@ -813,7 +1004,7 @@ export default function Home() {
   );
 }
 
-function PageHeading({ title, subtitle, badge = "Demo workspace" }: { title: string; subtitle: string; badge?: string }) {
+function PageHeading({ title, subtitle, badge = "DEMO DATA" }: { title: string; subtitle: string; badge?: string }) {
   return (
     <div className="page-heading">
       <div><h1>{title}</h1><p>{subtitle}</p></div>
@@ -824,21 +1015,22 @@ function PageHeading({ title, subtitle, badge = "Demo workspace" }: { title: str
 
 export function TodayScreen({
   setActive,
-  prioritizedLeads,
   refreshKey = 0,
   datasetVersionId = null,
 }: {
   setActive: (value: NavName) => void;
-  prioritizedLeads: Lead[];
+  prioritizedLeads?: Lead[];
   refreshKey?: number;
   datasetVersionId?: number | null;
 }) {
   const [snapshot, setSnapshot] = useState<AnalyticsSnapshot | null>(null);
+  const [allTimeSnapshot, setAllTimeSnapshot] = useState<AnalyticsSnapshot | null>(null);
   const [activeCampaigns, setActiveCampaigns] = useState<AnalyticsScope | null>(null);
   const [pendingFollowUps, setPendingFollowUps] = useState<{
     scope: AnalyticsScope;
     status_distribution: AnalyticsDistributionItem[];
   } | null>(null);
+  const [overdueFollowUps, setOverdueFollowUps] = useState<AnalyticsScope | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -848,36 +1040,47 @@ export function TodayScreen({
     const start = new Date(end.getTime() - 29 * 24 * 60 * 60 * 1000);
     const startDate = start.toISOString().slice(0, 10);
     const endDate = end.toISOString().slice(0, 10);
-    const range = `start_date=${startDate}&end_date=${endDate}`;
     const datasetQuery = datasetVersionId
       ? `&dataset_version_id=${datasetVersionId}`
       : "";
 
     Promise.all([
       apiRequest<AnalyticsSnapshot>(
-        `/analytics?${range}&limit=500${datasetQuery}`,
+        `/analytics?start_date=${startDate}&end_date=${endDate}&limit=500${datasetQuery}`,
+        { signal: AbortSignal.timeout(15_000) },
+      ),
+      apiRequest<AnalyticsSnapshot>(
+        `/analytics?limit=500${datasetQuery}`,
         { signal: AbortSignal.timeout(15_000) },
       ),
       apiRequest<{ scope: AnalyticsScope }>(
-        `/analytics/campaigns?${range}&status=active&limit=500${datasetQuery}`,
+        `/analytics/campaigns?status=active&limit=500${datasetQuery}`,
         { signal: AbortSignal.timeout(15_000) },
       ),
       apiRequest<{ scope: AnalyticsScope; status_distribution: AnalyticsDistributionItem[] }>(
-        `/analytics/follow-ups?${range}&status=pending&limit=500${datasetQuery}`,
+        `/analytics/follow-ups?status=pending&limit=500${datasetQuery}`,
+        { signal: AbortSignal.timeout(15_000) },
+      ),
+      apiRequest<{ scope: AnalyticsScope }>(
+        `/analytics/follow-ups?status=overdue&limit=500${datasetQuery}`,
         { signal: AbortSignal.timeout(15_000) },
       ),
     ])
-      .then(([analytics, campaigns, followUps]) => {
+      .then(([analytics, allTimeAnalytics, campaigns, followUps, overdue]) => {
         if (cancelled) return;
         setSnapshot(analytics);
+        setAllTimeSnapshot(allTimeAnalytics);
         setActiveCampaigns(campaigns.scope);
         setPendingFollowUps(followUps);
+        setOverdueFollowUps(overdue.scope);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
         setSnapshot(null);
+        setAllTimeSnapshot(null);
         setActiveCampaigns(null);
         setPendingFollowUps(null);
+        setOverdueFollowUps(null);
         setLoadError(error instanceof Error ? error.message : "Could not load analytics.");
       })
       .finally(() => {
@@ -889,55 +1092,60 @@ export function TodayScreen({
     };
   }, [refreshKey, datasetVersionId]);
 
-  const leadScope = snapshot?.leads.scope;
+  const leadScope = allTimeSnapshot?.leads.scope;
+  const customerScope = allTimeSnapshot?.all_time_customers;
   const statusDistribution = snapshot?.leads.status_distribution ?? [];
   const newLeadCount = leadScope?.status === "ready"
-    ? statusDistribution.find((item) => item.value === "new")?.count ?? 0
-    : null;
-  const conversion = snapshot?.leads.conversion_outcome.conversion_rate_percent;
-  const campaignCount = activeCampaigns?.status === "ready" ? activeCampaigns.total : null;
-  const pendingCount = pendingFollowUps?.scope.status === "ready"
-    ? pendingFollowUps.scope.total
-    : null;
-  const overdueCount = snapshot?.follow_ups.status_distribution.find(
-    (item) => item.value === "overdue",
-  )?.count ?? null;
+    ? snapshot?.leads.status_distribution.find((item) => item.value === "new")?.count ?? 0
+    : 0;
+  const conversion = allTimeSnapshot?.leads.conversion_outcome.conversion_rate_percent ?? 0;
+  const campaignCount = activeCampaigns?.total ?? 0;
+  const pendingCount = pendingFollowUps?.scope.total ?? 0;
+  const overdueCount = overdueFollowUps?.total ?? 0;
+  const revenue = allTimeSnapshot?.revenue;
+  const revenueValue = revenue?.currency && revenue.net_sales !== null
+      ? `${revenue.currency === "USD" ? "$" : `${revenue.currency} `}${revenue.net_sales.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : (revenue?.currency_breakdown.length ?? 0) > 1
+        ? "Multiple currencies"
+        : "$0.00";
 
   const summary = [
     {
       label: "Revenue",
-      value: "Unavailable",
-      change: "No transaction source",
+      value: revenueValue,
+      change: revenue?.currency_breakdown.length
+        ? `${revenue.currency_breakdown.reduce((sum, item) => sum + item.transaction_count, 0)} completed or refunded transactions`
+        : "No completed or refunded transactions",
       icon: BriefcaseBusiness,
     },
     {
-      label: "New leads",
-      value: newLeadCount === null
-        ? "Insufficient data"
-        : String(newLeadCount),
-      change: leadScope?.status === "insufficient_data" ? "No real lead records" : "Latest 30 days",
+      label: "Total Leads",
+      value: (leadScope?.total ?? 0).toLocaleString(),
+      change: `${newLeadCount.toLocaleString()} new in the latest 30 days`,
       icon: Users,
     },
     {
+      label: "Customers",
+      value: (customerScope?.total ?? 0).toLocaleString(),
+      change: "Active dataset · all records",
+      icon: UserRound,
+    },
+    {
       label: "Conversion",
-      value: conversion === null || conversion === undefined
-        ? "Insufficient data"
-        : `${conversion.toFixed(2)}%`,
-      change: snapshot?.leads.conversion_outcome.status === "ready"
-        ? `${snapshot.leads.conversion_outcome.denominator} closed outcomes`
-        : "No closed outcomes",
+      value: `${conversion.toFixed(2)}%`,
+      change: `${allTimeSnapshot?.leads.conversion_outcome.denominator ?? 0} closed outcomes`,
       icon: Target,
     },
     {
       label: "Active campaigns",
-      value: campaignCount === null ? "Insufficient data" : String(campaignCount),
-      change: "Latest 30 days",
+      value: campaignCount.toLocaleString(),
+      change: "Active in this demo workspace",
       icon: Megaphone,
     },
     {
       label: "Pending follow-ups",
-      value: pendingCount === null ? "Insufficient data" : String(pendingCount),
-      change: overdueCount === null ? "Overdue count unavailable" : `${overdueCount} overdue`,
+      value: pendingCount.toLocaleString(),
+      change: `${overdueCount.toLocaleString()} overdue`,
       icon: CalendarClock,
     },
   ];
@@ -969,7 +1177,7 @@ export function TodayScreen({
           <div className="card-heading"><div><h2>Pipeline</h2><p>Leads by stage</p></div><button className="text-icon">30 days <ChevronRight size={14} /></button></div>
           {!loading && loadError && <div className="analytics-empty">Pipeline unavailable.</div>}
           {!loading && !loadError && statusDistribution.length === 0 && (
-            <div className="analytics-empty">No real lead data for this period.</div>
+            <div className="analytics-empty">No leads in the latest 30 days.</div>
           )}
           {!loading && !loadError && statusDistribution.length > 0 && (
             <div className="bar-chart" aria-label="Pipeline lead counts">
@@ -990,7 +1198,7 @@ export function TodayScreen({
           <div className="card-heading"><div><h2>Leads by source</h2><p>Persisted source records</p></div><button className="icon-button" aria-label="More options"><MoreHorizontal size={18} /></button></div>
           {!loading && loadError && <div className="analytics-empty">Source data unavailable.</div>}
           {!loading && !loadError && sourceDistribution.length === 0 && (
-            <div className="analytics-empty">No real source data for this period.</div>
+            <div className="analytics-empty">No lead sources for this period.</div>
           )}
           {!loading && !loadError && sourceDistribution.length > 0 && (
             <div className="source-list">
@@ -1012,18 +1220,18 @@ export function TodayScreen({
       </div>
       <div className="card followup-first">
         <div className="card-heading"><div><h2>Follow up first</h2><p>Highest priority actions</p></div><button className="secondary-button" onClick={() => setActive("Follow-ups")}>View all <ArrowRight size={15} /></button></div>
-        {loading && <div className="analytics-empty">Loading priority leads…</div>}
-        {!loading && prioritizedLeads.length === 0 && (
-          <div className="analytics-empty">No prioritized real leads are available.</div>
+        {loading && <div className="analytics-empty">Loading follow-up priorities…</div>}
+        {!loading && (snapshot?.follow_ups.priority_items ?? []).length === 0 && (
+          <div className="analytics-empty">No pending or overdue follow-ups are available.</div>
         )}
-        {!loading && prioritizedLeads.length > 0 && (
+        {!loading && (snapshot?.follow_ups.priority_items ?? []).length > 0 && (
           <div className="priority-list">
-            {prioritizedLeads.slice(0, 3).map((lead, index) => (
+            {(snapshot?.follow_ups.priority_items ?? []).slice(0, 5).map((item) => (
               <PriorityItem
-                key={lead.id}
-                name={lead.name}
-                detail={`${lead.status} · ${lead.conversionProbability === null ? "Conversion probability unavailable" : `${Math.round(lead.conversionProbability * 100)}% predicted conversion`}`}
-                tone={index === 0 ? "today" : index === 1 ? "overdue" : "next"}
+                key={item.id}
+                name={item.contact_name}
+                detail={`${item.priority} priority · ${item.status} · ${item.channel} · due ${new Date(item.due_at).toLocaleDateString()}${item.contact_email ? ` · ${item.contact_email}` : ""}`}
+                tone={item.status === "overdue" || item.priority === "urgent" ? "overdue" : "next"}
               />
             ))}
           </div>
@@ -1176,18 +1384,27 @@ function LeadsScreen({
   );
 }
 
-function FollowUpsScreen({
+export function FollowUpsScreen({
   leads,
+  datasetVersionId,
   showToast,
 }: {
   leads: Lead[];
+  datasetVersionId: number | null;
   showToast: (text: string) => void;
 }) {
   const [followUps, setFollowUps] = useState<ApiFollowUp[]>([]);
+  const [customerData, setCustomerData] = useState<{
+    datasetVersionId: number;
+    records: FollowUpCustomer[];
+    error: string;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [aiProvider, setAIProvider] = useState<AIProviderStatus | null>(null);
+  const [targetType, setTargetType] = useState<"lead" | "customer">("lead");
   const [leadId, setLeadId] = useState("");
+  const [customerId, setCustomerId] = useState("");
   const [dueAt, setDueAt] = useState("");
   const [dueAtError, setDueAtError] = useState("");
   const [channel, setChannel] = useState<FollowUpChannel>("email");
@@ -1199,15 +1416,19 @@ function FollowUpsScreen({
 
   const refreshFollowUps = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
+    const datasetQuery = datasetVersionId === null
+      ? ""
+      : `?dataset_version_id=${datasetVersionId}`;
     try {
-      setFollowUps(await apiRequest<ApiFollowUp[]>("/follow-ups"));
+      setFollowUps(await apiRequest<ApiFollowUp[]>(`/follow-ups${datasetQuery}`));
       setLoadError("");
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : "Could not load follow-ups");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [datasetVersionId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -1224,10 +1445,47 @@ function FollowUpsScreen({
     return () => window.clearTimeout(timer);
   }, [refreshFollowUps]);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (datasetVersionId === null) return;
+
+    void apiRequest<FollowUpCustomer[]>(`/customers?dataset_version_id=${datasetVersionId}&demo=false&limit=500`)
+      .then((records) => {
+        if (!cancelled) {
+          setCustomerData({
+            datasetVersionId,
+            records: records.filter((customer) => !customer.is_demo),
+            error: "",
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setCustomerData({
+            datasetVersionId,
+            records: [],
+            error: error instanceof Error ? error.message : "Could not load customers for follow-ups.",
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [datasetVersionId]);
+
+  const customers = customerData?.datasetVersionId === datasetVersionId
+    ? customerData.records
+    : [];
+  const customerLoadError = customerData?.datasetVersionId === datasetVersionId
+    ? customerData.error
+    : "";
+
   async function saveFollowUp(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!leadId) {
-      showToast("Choose a lead and a valid reminder date and time");
+    const selectedTargetId = targetType === "lead" ? leadId : customerId;
+    if (!selectedTargetId) {
+      showToast("Choose a lead or customer and a valid reminder date and time");
       return;
     }
     const dueDate = parseLocalDateTime(dueAt);
@@ -1239,7 +1497,8 @@ function FollowUpsScreen({
     setSaving(true);
     try {
       const payload = {
-        lead_id: Number(leadId),
+        lead_id: targetType === "lead" ? Number(leadId) : null,
+        customer_id: targetType === "customer" ? Number(customerId) : null,
         due_at: dueDate.toISOString(),
         channel,
         status: "pending",
@@ -1259,6 +1518,8 @@ function FollowUpsScreen({
       }
       setEditingId(null);
       setLeadId("");
+      setCustomerId("");
+      setTargetType("lead");
       setDueAt("");
       setDueAtError("");
       setChannel("email");
@@ -1272,7 +1533,9 @@ function FollowUpsScreen({
 
   function editFollowUp(item: ApiFollowUp) {
     setEditingId(item.id);
+    setTargetType(item.customer_id === null ? "lead" : "customer");
     setLeadId(item.lead_id === null ? "" : String(item.lead_id));
+    setCustomerId(item.customer_id === null ? "" : String(item.customer_id));
     const localDueAt = toLocalDateTimeInput(item.due_at);
     setDueAt(localDueAt ?? "");
     setDueAtError(localDueAt === null ? "This reminder has an invalid date and time." : "");
@@ -1327,9 +1590,13 @@ function FollowUpsScreen({
   }
 
   function leadName(item: ApiFollowUp) {
+    if (item.customer_id !== null) {
+      return customers.find((customer) => customer.id === item.customer_id)?.name ?? "Unlinked customer";
+    }
     return leads.find((lead) => lead.id === item.lead_id)?.name ?? "Unlinked lead";
   }
 
+  const targetOptionsAvailable = targetType === "lead" ? leads.length > 0 : customers.length > 0;
   const pending = followUps.filter((item) => item.status === "pending");
   const overdue = followUps.filter((item) => item.status === "overdue");
   const closed = followUps.filter((item) => item.status === "completed" || item.status === "cancelled");
@@ -1344,14 +1611,48 @@ function FollowUpsScreen({
         </div>
         <form className="followup-create-form" onSubmit={(event) => void saveFollowUp(event)}>
           <label className="followup-field">
-            Lead
-            <select value={leadId} onChange={(event) => setLeadId(event.target.value)} required>
-              <option value="">Select a lead</option>
-              {leads.map((lead) => (
-                <option key={lead.id} value={lead.id}>
-                  {lead.isDemo ? "Demo · " : ""}{lead.name} · {lead.status}
-                </option>
-              ))}
+            Contact type
+            <select
+              aria-label="Contact type"
+              value={targetType}
+              onChange={(event) => {
+                const nextTargetType = event.target.value;
+                if (nextTargetType !== "lead" && nextTargetType !== "customer") return;
+                setTargetType(nextTargetType);
+                setLeadId("");
+                setCustomerId("");
+              }}
+            >
+              <option value="lead">Lead</option>
+              <option value="customer">Customer</option>
+            </select>
+          </label>
+          <label className="followup-field">
+            {targetType === "lead" ? "Lead" : "Customer"}
+            <select
+              aria-label={targetType === "lead" ? "Lead" : "Customer"}
+              value={targetType === "lead" ? leadId : customerId}
+              onChange={(event) => (
+                targetType === "lead"
+                  ? setLeadId(event.target.value)
+                  : setCustomerId(event.target.value)
+              )}
+              required
+            >
+              <option value="">
+                {targetType === "lead" ? "Select a lead" : "Select a customer"}
+              </option>
+              {targetType === "lead"
+                ? leads.map((lead) => (
+                    <option key={lead.id} value={lead.id}>
+                      {lead.isDemo ? "Demo · " : ""}{lead.name} · {lead.status}
+                    </option>
+                  ))
+                : customers.map((customer) => (
+                    <option key={customer.id} value={customer.id}>
+                      {customer.name} · {customer.email}
+                    </option>
+                  ))}
             </select>
           </label>
           <label className="followup-field">
@@ -1384,18 +1685,26 @@ function FollowUpsScreen({
             </select>
           </label>
           <div className="followup-form-actions">
-            <button className="primary-button" type="submit" disabled={saving || leads.length === 0}>
+            <button className="primary-button" type="submit" disabled={saving || !targetOptionsAvailable}>
               {saving ? <span className="button-spinner" aria-hidden="true" /> : <Plus size={15} />}
               {saving ? "Saving…" : editingId === null ? "Save reminder" : "Save changes"}
             </button>
             {editingId !== null && (
-              <button className="secondary-button" type="button" onClick={() => { setEditingId(null); setLeadId(""); setDueAt(""); setDueAtError(""); setChannel("email"); }}>
+              <button className="secondary-button" type="button" onClick={() => { setEditingId(null); setLeadId(""); setCustomerId(""); setTargetType("lead"); setDueAt(""); setDueAtError(""); setChannel("email"); }}>
                 Cancel
               </button>
             )}
           </div>
         </form>
-        {leads.length === 0 && <p className="followup-hint">Add a lead before scheduling a lead follow-up.</p>}
+        {targetType === "lead" && leads.length === 0 && (
+          <p className="followup-hint">No leads are available for this dataset. Select Customer to schedule a customer follow-up.</p>
+        )}
+        {targetType === "customer" && customerLoadError && (
+          <p className="followup-error" role="alert">{customerLoadError}</p>
+        )}
+        {targetType === "customer" && !customerLoadError && customers.length === 0 && (
+          <p className="followup-hint">No customers are available in the active dataset.</p>
+        )}
         <label className="followup-field followup-goal">
           Optional message goal
           <textarea
@@ -1576,7 +1885,11 @@ function FollowUpRow({
   );
 }
 
-export function CustomersScreen() {
+export function CustomersScreen({
+  datasetVersionId = null,
+}: {
+  datasetVersionId?: number | null;
+}) {
   const [intelligence, setIntelligence] = useState<CustomerIntelligence | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -1586,8 +1899,11 @@ export function CustomersScreen() {
 
   useEffect(() => {
     let cancelled = false;
+    const datasetQuery = datasetVersionId === null
+      ? ""
+      : `&dataset_version_id=${datasetVersionId}`;
     apiRequest<CustomerIntelligence>(
-      "/analytics/customers/intelligence?include_demo=false&limit=500",
+      `/analytics/customers/intelligence?include_demo=false&limit=500${datasetQuery}`,
       { signal: AbortSignal.timeout(15_000) },
     )
       .then((result) => {
@@ -1605,15 +1921,18 @@ export function CustomersScreen() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [datasetVersionId]);
 
   async function generateRecommendation() {
     setRecommendationLoading(true);
     setRecommendationError("");
     setRecommendation(null);
     try {
+      const datasetQuery = datasetVersionId === null
+        ? ""
+        : `?dataset_version_id=${datasetVersionId}`;
       const result = await apiRequest<CustomerRecommendation>(
-        "/analytics/customers/recommendations",
+        `/analytics/customers/recommendations${datasetQuery}`,
         {
           method: "POST",
           body: JSON.stringify({
@@ -1665,7 +1984,7 @@ export function CustomersScreen() {
                 <UserRound size={19} />
               </div>
               {scope?.status === "insufficient_data" || scope?.status === "empty" || segmentDistribution.length === 0 ? (
-                <div className="analytics-empty">No eligible non-demo segment data is available.</div>
+                <div className="analytics-empty">No customer segment data is available in the active dataset.</div>
               ) : (
                 <>
                   <div className="segment-legend">
@@ -1695,7 +2014,7 @@ export function CustomersScreen() {
               </div>
               <div className="customer-insight">
                 <CheckCircle2 size={18} />
-                <div><strong>Eligible non-demo customers</strong><span>{scope?.status === "ready" ? String(scope.total) : scope?.status ?? "Unavailable"}</span></div>
+                <div><strong>Eligible customers in the active dataset</strong><span>{scope?.status === "ready" ? String(scope.total) : scope?.status ?? "Unavailable"}</span></div>
               </div>
               <div className="customer-insight">
                 <CheckCircle2 size={18} />
@@ -1785,7 +2104,13 @@ function formatSocialPostDate(value: string | null): string {
   }).format(date);
 }
 
-export function SocialPlannerScreen({ showToast }: { showToast: (text: string) => void }) {
+export function SocialPlannerScreen({
+  showToast,
+  datasetVersionId = null,
+}: {
+  showToast: (text: string) => void;
+  datasetVersionId?: number | null;
+}) {
   const [posts, setPosts] = useState<ApiSocialPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -1826,6 +2151,9 @@ export function SocialPlannerScreen({ showToast }: { showToast: (text: string) =
   const refreshPosts = useCallback(async () => {
     const requestId = ++postsRequestIdRef.current;
     const params = new URLSearchParams();
+    if (datasetVersionId !== null) {
+      params.set("dataset_version_id", String(datasetVersionId));
+    }
     if (filterPlatform) params.set("platform", filterPlatform);
     if (filterStatus) params.set("status", filterStatus);
     if (filterStartDate) params.set("start_date", filterStartDate);
@@ -1845,7 +2173,7 @@ export function SocialPlannerScreen({ showToast }: { showToast: (text: string) =
     } finally {
       if (requestId === postsRequestIdRef.current) setLoading(false);
     }
-  }, [filterEndDate, filterPlatform, filterStartDate, filterStatus]);
+  }, [datasetVersionId, filterEndDate, filterPlatform, filterStartDate, filterStatus]);
 
   const refreshSocialPostImages = useCallback(async (postId: number) => {
     const requestId = ++imagesRequestIdRef.current;
@@ -2027,12 +2355,16 @@ export function SocialPlannerScreen({ showToast }: { showToast: (text: string) =
         task: "social_caption";
         platform: string;
         tone?: ContentTone;
+        dataset_version_id?: number;
       } = {
         prompt: cleanTopic,
         task: "social_caption",
         platform: form.platform,
       };
       if (tone) request.tone = tone;
+      if (datasetVersionId !== null) {
+        request.dataset_version_id = datasetVersionId;
+      }
       const result = await apiRequest<GeneratedContentResponse>("/assistant/generate", {
         method: "POST",
         body: JSON.stringify(request),
@@ -2554,6 +2886,8 @@ const initialCampaignForm: CampaignFormState = {
   platform: "Instagram",
   budget: "0",
   tone: "Friendly",
+  audience_customer_ids: [],
+  audience_lead_ids: [],
 };
 
 const campaignPlatforms: CampaignPlatform[] = [
@@ -2586,8 +2920,18 @@ function parseCampaignCreative(content: string | null): CampaignCreative | null 
   }
 }
 
-export function CampaignsScreen({ showToast }: { showToast: (text: string) => void }) {
+export function CampaignsScreen({
+  showToast,
+  datasetVersionId = null,
+}: {
+  showToast: (text: string) => void;
+  datasetVersionId?: number | null;
+}) {
   const [form, setForm] = useState<CampaignFormState>(initialCampaignForm);
+  const [audienceCustomers, setAudienceCustomers] = useState<FollowUpCustomer[]>([]);
+  const [audienceLeads, setAudienceLeads] = useState<ApiLead[]>([]);
+  const [audienceDatasetVersionId, setAudienceDatasetVersionId] = useState<number | null>(null);
+  const [audienceError, setAudienceError] = useState("");
   const [campaigns, setCampaigns] = useState<ApiCampaign[]>([]);
   const [selectedCampaign, setSelectedCampaign] = useState<ApiCampaign | null>(null);
   const [creative, setCreative] = useState<CampaignCreative | null>(null);
@@ -2605,11 +2949,68 @@ export function CampaignsScreen({ showToast }: { showToast: (text: string) => vo
   const [imageAction, setImageAction] = useState<string | null>(null);
   const imageRequestIdRef = useRef(0);
   const selectedCampaignIdRef = useRef<number | null>(null);
+  const [campaignActionId, setCampaignActionId] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    selectedCampaignIdRef.current = null;
+    if (datasetVersionId === null) return () => {
+      cancelled = true;
+    };
+
+    Promise.all([
+      apiRequest<FollowUpCustomer[]>(
+        `/customers?dataset_version_id=${datasetVersionId}&demo=false&limit=500`,
+      ),
+      apiRequest<ApiLead[]>(
+        `/leads?dataset_version_id=${datasetVersionId}&demo=false&limit=500`,
+      ),
+    ])
+      .then(([customers, leads]) => {
+        if (cancelled) return;
+        setAudienceCustomers(customers.filter((customer) => !customer.is_demo));
+        setAudienceLeads(leads.filter((lead) => !lead.is_demo && !lead.is_training_sample));
+        setAudienceDatasetVersionId(datasetVersionId);
+        setForm((current) => ({
+          ...current,
+          audience_customer_ids: [],
+          audience_lead_ids: [],
+        }));
+        setAudienceError("");
+      })
+      .catch((requestError: unknown) => {
+        if (!cancelled) {
+          setAudienceCustomers([]);
+          setAudienceLeads([]);
+          setAudienceDatasetVersionId(datasetVersionId);
+          setAudienceError(
+            requestError instanceof Error
+              ? requestError.message
+              : "Could not load active-dataset campaign audiences.",
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [datasetVersionId]);
+
+  const audienceIsCurrent = audienceDatasetVersionId === datasetVersionId;
+  const currentAudienceCustomers = audienceIsCurrent ? audienceCustomers : [];
+  const currentAudienceLeads = audienceIsCurrent ? audienceLeads : [];
+  const isAudienceLoading = datasetVersionId !== null
+    && !audienceIsCurrent;
 
   const refreshCampaigns = useCallback(async () => {
     setHistoryLoading(true);
     try {
-      setCampaigns(await apiRequest<ApiCampaign[]>("/campaigns?demo=false&limit=100"));
+      const datasetQuery = datasetVersionId === null
+        ? ""
+        : `&dataset_version_id=${datasetVersionId}`;
+      setCampaigns(await apiRequest<ApiCampaign[]>(
+        `/campaigns?demo=false&limit=100${datasetQuery}`,
+      ));
       setHistoryError("");
     } catch (requestError) {
       setHistoryError(
@@ -2618,7 +3019,7 @@ export function CampaignsScreen({ showToast }: { showToast: (text: string) => vo
     } finally {
       setHistoryLoading(false);
     }
-  }, []);
+  }, [datasetVersionId]);
 
   const refreshCampaignImages = useCallback(async (campaignId: number): Promise<boolean> => {
     if (selectedCampaignIdRef.current !== campaignId) return false;
@@ -2704,12 +3105,56 @@ export function CampaignsScreen({ showToast }: { showToast: (text: string) => vo
     setCreative(parseCampaignCreative(campaign.content));
     setModel("");
     if (campaign.generation_metadata) {
+      const generationMetadata = { ...campaign.generation_metadata };
+      delete generationMetadata.performance_metrics;
       setForm({
-        ...campaign.generation_metadata,
-        budget: String(campaign.generation_metadata.budget),
+        ...generationMetadata,
+        budget: String(generationMetadata.budget),
+        audience_customer_ids: generationMetadata.audience_customer_ids ?? [],
+        audience_lead_ids: generationMetadata.audience_lead_ids ?? [],
       });
     }
     setError("");
+  }
+
+  async function toggleCampaignStatus(campaign: ApiCampaign) {
+    const status = campaign.status === "active" ? "paused" : "active";
+    setCampaignActionId(campaign.id);
+    try {
+      const updated = await apiRequest<ApiCampaign>(`/campaigns/${campaign.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      setCampaigns((current) => current.map((item) => item.id === campaign.id ? updated : item));
+      setSelectedCampaign((current) => current?.id === campaign.id ? updated : current);
+      showToast(status === "active" ? "Campaign activated" : "Campaign paused");
+    } catch (requestError) {
+      showToast(requestError instanceof Error ? requestError.message : "Could not update campaign status");
+    } finally {
+      setCampaignActionId(null);
+    }
+  }
+
+  async function deleteCampaign(campaign: ApiCampaign) {
+    if (!window.confirm(`Delete ${campaign.name}?`)) return;
+    setCampaignActionId(campaign.id);
+    try {
+      await apiRequest<void>(`/campaigns/${campaign.id}`, { method: "DELETE" });
+      setCampaigns((current) => current.filter((item) => item.id !== campaign.id));
+      if (selectedCampaignIdRef.current === campaign.id) {
+        selectedCampaignIdRef.current = null;
+        imageRequestIdRef.current += 1;
+        setSelectedCampaign(null);
+        setCreative(null);
+        setCampaignImages([]);
+        setImageGalleryCampaignId(null);
+      }
+      showToast("Campaign deleted");
+    } catch (requestError) {
+      showToast(requestError instanceof Error ? requestError.message : "Could not delete campaign");
+    } finally {
+      setCampaignActionId(null);
+    }
   }
 
   async function generateCampaignImage() {
@@ -2851,7 +3296,13 @@ export function CampaignsScreen({ showToast }: { showToast: (text: string) => vo
     try {
       const result = await apiRequest<CampaignGenerationResponse>("/campaigns/generate", {
         method: "POST",
-        body: JSON.stringify({ ...form, budget }),
+        body: JSON.stringify({
+          ...form,
+          budget,
+          ...(datasetVersionId !== null
+            ? { dataset_version_id: datasetVersionId }
+            : {}),
+        }),
         signal: AbortSignal.timeout(90_000),
       });
       showCampaign(result);
@@ -2893,23 +3344,85 @@ export function CampaignsScreen({ showToast }: { showToast: (text: string) => vo
     }
   }
 
+  const selectedAudienceLabels = selectedCampaign
+    ? [
+        ...(selectedCampaign.generation_metadata?.audience_customer_ids ?? []).map((id) => {
+          const customer = currentAudienceCustomers.find((record) => record.id === id);
+          return `Customer: ${customer?.name ?? `#${id}`}`;
+        }),
+        ...(selectedCampaign.generation_metadata?.audience_lead_ids ?? []).map((id) => {
+          const lead = currentAudienceLeads.find((record) => record.id === id);
+          return `Lead: ${lead?.name ?? `#${id}`}`;
+        }),
+      ]
+    : [];
+
   return (
     <>
-      <PageHeading title="Campaigns" subtitle="Generate campaign ideas locally, then review every draft before use." />
+      <PageHeading title="Campaigns" subtitle="Generate with Groq AI, then review every draft before use." />
       <div className="campaign-layout">
         <form className="card offer-form" onSubmit={(event) => void generate(event)}>
-          <div className="card-heading"><div><h2>Campaign brief</h2><p>Generated locally and saved as a draft</p></div><WandSparkles size={19} /></div>
+          <div className="card-heading"><div><h2>Campaign brief</h2><p>Generated with Groq and saved as a draft</p></div><WandSparkles size={19} /></div>
           <label><span>Campaign name</span><input required maxLength={160} value={form.campaign_name} onChange={(event) => setForm({ ...form, campaign_name: event.target.value })} placeholder="Spring studio launch" /></label>
           <label><span>Business, product or service</span><input required maxLength={500} value={form.business_or_product} onChange={(event) => setForm({ ...form, business_or_product: event.target.value })} placeholder="What are you promoting? Include verified facts only." /></label>
           <label><span>Marketing objective</span><select value={form.objective} onChange={(event) => setForm({ ...form, objective: event.target.value })}><option>Increase awareness</option><option>Generate leads</option><option>Retain customers</option><option>Promote a product</option><option>Drive engagement</option></select></label>
           <label><span>Target audience</span><input required maxLength={300} value={form.target_audience} onChange={(event) => setForm({ ...form, target_audience: event.target.value })} placeholder="Returning customers in your local area" /></label>
+          <fieldset className="campaign-audience-picker">
+            <legend>Link active-dataset audience records (optional)</legend>
+            {isAudienceLoading && <p>Loading active-dataset leads and customers…</p>}
+            {audienceIsCurrent && audienceError && <p className="assistant-error" role="alert">{audienceError}</p>}
+            {datasetVersionId === null && (
+              <p>No active dataset is available to link campaign audience records.</p>
+            )}
+            {!isAudienceLoading && datasetVersionId !== null && (
+              <div className="campaign-audience-options">
+                {currentAudienceCustomers.map((customer) => (
+                  <label key={`customer-${customer.id}`}>
+                    <input
+                      type="checkbox"
+                      checked={form.audience_customer_ids.includes(customer.id)}
+                      onChange={(event) => setForm((current) => ({
+                        ...current,
+                        audience_customer_ids: event.target.checked
+                          ? [...current.audience_customer_ids, customer.id]
+                          : current.audience_customer_ids.filter((id) => id !== customer.id),
+                      }))}
+                    />
+                    Customer · {customer.name}
+                  </label>
+                ))}
+                {currentAudienceLeads.map((lead) => (
+                  <label key={`lead-${lead.id}`}>
+                    <input
+                      type="checkbox"
+                      checked={form.audience_lead_ids.includes(lead.id)}
+                      onChange={(event) => setForm((current) => ({
+                        ...current,
+                        audience_lead_ids: event.target.checked
+                          ? [...current.audience_lead_ids, lead.id]
+                          : current.audience_lead_ids.filter((id) => id !== lead.id),
+                      }))}
+                    />
+                    Lead · {lead.name}
+                  </label>
+                ))}
+                {currentAudienceCustomers.length === 0 && currentAudienceLeads.length === 0 && !(audienceIsCurrent && audienceError) && (
+                  <p>No real customers or leads are available in the active dataset.</p>
+                )}
+              </div>
+            )}
+          </fieldset>
           <label><span>Occasion</span><input required maxLength={120} value={form.occasion} onChange={(event) => setForm({ ...form, occasion: event.target.value })} placeholder="Season, event or launch moment" /></label>
           <div className="form-row">
             <label><span>Budget (currency not specified)</span><input min="0" step="any" type="number" value={form.budget} onChange={(event) => setForm({ ...form, budget: event.target.value })} /></label>
             <label><span>Platform</span><select value={form.platform} onChange={(event) => setForm({ ...form, platform: event.target.value as CampaignPlatform })}>{campaignPlatforms.map((platform) => <option key={platform}>{platform}</option>)}</select></label>
           </div>
           <label><span>Preferred tone</span><select value={form.tone} onChange={(event) => setForm({ ...form, tone: event.target.value as CampaignTone })}>{campaignTones.map((tone) => <option key={tone}>{tone}</option>)}</select></label>
-          <button className="primary-button" type="submit" disabled={busy !== null}>
+          <button
+            className="primary-button"
+            type="submit"
+            disabled={busy !== null || isAudienceLoading}
+          >
             {busy ? <><span className="button-spinner" />{busy === "regenerate" ? "Regenerating…" : "Generating…"}</> : <><WandSparkles size={16} />Generate campaign</>}
           </button>
         </form>
@@ -2948,6 +3461,12 @@ export function CampaignsScreen({ showToast }: { showToast: (text: string) => vo
                   <section className="campaign-strategy-grid">
                     <div><h3>Audience suggestion</h3><p>{creative.target_audience_suggestion}</p></div>
                     <div><h3>Strategy</h3><p>{creative.strategy}</p></div>
+                  </section>
+                  <section className="campaign-creative-section">
+                    <h3>Linked audience records</h3>
+                    {selectedAudienceLabels.length > 0
+                      ? <ul>{selectedAudienceLabels.map((label) => <li key={label}>{label}</li>)}</ul>
+                      : <p>No individual records linked; campaign remains a draft.</p>}
                   </section>
                 </div>
                 <div className="campaign-draft-footer">
@@ -3089,10 +3608,41 @@ export function CampaignsScreen({ showToast }: { showToast: (text: string) => vo
         {!historyLoading && campaigns.length === 0 && !historyError && <div className="assistant-history-empty">Generated campaign drafts will appear here.</div>}
         <div className="campaign-history-list">
           {campaigns.map((campaign) => (
-            <button className={`campaign-history-entry ${selectedCampaign?.id === campaign.id ? "selected" : ""}`} type="button" key={campaign.id} onClick={() => selectCampaign(campaign)}>
-              <span className="campaign-history-entry-main"><strong>{campaign.name}</strong><small>{campaign.platform} · {campaign.objective} · Budget {campaign.budget}</small></span>
-              <span className={`campaign-status-badge ${campaign.approved ? "approved" : "pending"}`}>{campaign.approved ? "Approved" : campaign.status === "draft" ? "Needs review" : campaign.status}</span>
-            </button>
+            <div className="campaign-history-row" key={campaign.id}>
+              <button className={`campaign-history-entry ${selectedCampaign?.id === campaign.id ? "selected" : ""}`} type="button" onClick={() => selectCampaign(campaign)}>
+                <span className="campaign-history-entry-main">
+                  <strong>{campaign.name}</strong>
+                  <small>{campaign.platform} · {campaign.objective} · Budget {campaign.budget}</small>
+                  {campaign.performance_metrics && (
+                    <small>
+                      Reach {campaign.performance_metrics.reach} · Clicks {campaign.performance_metrics.clicks}
+                      {" · "}Conversions {campaign.performance_metrics.conversions}
+                    </small>
+                  )}
+                </span>
+                <span className={`campaign-status-badge ${campaign.approved ? "approved" : "pending"}`}>{campaign.approved ? "Approved" : campaign.status === "draft" ? "Needs review" : campaign.status}</span>
+              </button>
+              <div className="campaign-history-actions">
+                <button
+                  className="secondary-button"
+                  type="button"
+                  disabled={campaignActionId === campaign.id}
+                  aria-label={`${campaign.status === "active" ? "Pause" : "Activate"} campaign ${campaign.name}`}
+                  onClick={() => void toggleCampaignStatus(campaign)}
+                >
+                  {campaign.status === "active" ? "Pause" : "Activate"}
+                </button>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  disabled={campaignActionId === campaign.id}
+                  aria-label={`Delete campaign ${campaign.name}`}
+                  onClick={() => void deleteCampaign(campaign)}
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
           ))}
         </div>
       </div>
@@ -3105,6 +3655,7 @@ function ValidationItem({ label, pass = false }: { label: string; pass?: boolean
 }
 
 const contentTasks: { value: ContentTask; label: string }[] = [
+  { value: "data_question", label: "Ask about my business data" },
   { value: "social_caption", label: "Social media caption" },
   { value: "promotional_content", label: "Promotional content" },
   { value: "product_description", label: "Product description" },
@@ -3128,7 +3679,13 @@ const contentTones: ContentTone[] = [
   "Professional", "Friendly", "Persuasive", "Playful", "Empathetic", "Authoritative",
 ];
 
-export function AssistantScreen({ showToast }: { showToast: (text: string) => void }) {
+export function AssistantScreen({
+  showToast,
+  datasetVersionId = null,
+}: {
+  showToast: (text: string) => void;
+  datasetVersionId?: number | null;
+}) {
   const [threads, setThreads] = useState<AssistantThread[]>([]);
   const [threadSearch, setThreadSearch] = useState("");
   const [threadListLoading, setThreadListLoading] = useState(false);
@@ -3169,6 +3726,9 @@ export function AssistantScreen({ showToast }: { showToast: (text: string) => vo
       offset: String(offset),
     });
     if (search.trim()) params.set("search", search.trim());
+    if (datasetVersionId !== null) {
+      params.set("dataset_version_id", String(datasetVersionId));
+    }
     setThreadListLoading(true);
     try {
       const page = await apiRequest<AssistantThreadPage>(
@@ -3199,7 +3759,7 @@ export function AssistantScreen({ showToast }: { showToast: (text: string) => vo
     } finally {
       if (requestId === threadListRequestIdRef.current) setThreadListLoading(false);
     }
-  }, []);
+  }, [datasetVersionId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -3240,7 +3800,12 @@ export function AssistantScreen({ showToast }: { showToast: (text: string) => vo
     setHistoryLoading(true);
     setError("");
     try {
-      const history = await apiRequest<AssistantMessageRecord[]>(`/assistant/conversations/${id}`);
+      const datasetQuery = datasetVersionId === null
+        ? ""
+        : `?dataset_version_id=${datasetVersionId}`;
+      const history = await apiRequest<AssistantMessageRecord[]>(
+        `/assistant/conversations/${id}${datasetQuery}`,
+      );
       if (requestId !== historyRequestIdRef.current || activeConversationIdRef.current !== id) return;
       displayedConversationIdRef.current = id;
       setConversationId(id);
@@ -3267,7 +3832,7 @@ export function AssistantScreen({ showToast }: { showToast: (text: string) => vo
     } finally {
       if (requestId === historyRequestIdRef.current) setHistoryLoading(false);
     }
-  }, []);
+  }, [datasetVersionId]);
 
   function newConversation() {
     historyRequestIdRef.current += 1;
@@ -3290,6 +3855,7 @@ export function AssistantScreen({ showToast }: { showToast: (text: string) => vo
   function generationPayload(messageText: string, targetConversationId: string | null) {
     return {
       ...(targetConversationId ? { conversation_id: targetConversationId } : {}),
+      ...(datasetVersionId ? { dataset_version_id: datasetVersionId } : {}),
       prompt: messageText,
       task,
       platform,
@@ -3313,7 +3879,9 @@ export function AssistantScreen({ showToast }: { showToast: (text: string) => vo
     }
     const cleanPrompt = prompt.trim();
     if (!cleanPrompt) {
-      setError("Enter a content brief before generating.");
+      setError(task === "data_question"
+        ? "Enter a question about a lead or customer."
+        : "Enter a content brief before generating.");
       return;
     }
     let requestConversationId = activeConversationIdRef.current;
@@ -3456,10 +4024,18 @@ export function AssistantScreen({ showToast }: { showToast: (text: string) => vo
 
   return (
     <>
-      <PageHeading title="Content Assistant" subtitle="Create thoughtful marketing content with Groq AI." badge="Groq AI" />
+      <PageHeading
+        title={task === "data_question" ? "Business Data Assistant" : "Content Assistant"}
+        subtitle={task === "data_question"
+          ? "Ask Groq about source-backed leads, customers, transactions, campaigns, and follow-ups."
+          : "Create thoughtful marketing content with Groq AI."}
+        badge="Groq AI"
+      />
       <div className="assistant-settings card">
         <div className="assistant-settings-heading">
-          <div><h2>Content brief</h2><p>Only add verified business details; unsupported prices and policies are rejected.</p></div>
+          <div><h2>{task === "data_question" ? "Business data question" : "Content brief"}</h2><p>{task === "data_question"
+            ? "Answers use matching records from the active dataset; missing facts are reported as unavailable."
+            : "Only add verified business details; unsupported prices and policies are rejected."}</p></div>
           <WandSparkles size={19} />
         </div>
         <div className="assistant-settings-grid">
@@ -3507,7 +4083,7 @@ export function AssistantScreen({ showToast }: { showToast: (text: string) => vo
               <div className={`assistant-message-wrap ${item.role}`} key={item.id}>
                 <div className={`chat-message ${item.role}`}>
                   <div className="assistant-message-label">
-                    <strong>{item.role === "user" ? "You" : item.is_ai_generated ? "Local AI draft" : "Assistant"}</strong>
+                    <strong>{item.role === "user" ? "You" : item.is_ai_generated ? "Groq AI" : "Assistant"}</strong>
                     {item.generation_metadata && <span>{contentTasks.find((option) => option.value === item.generation_metadata?.task)?.label} · {item.generation_metadata.platform}</span>}
                   </div>
                   {item.role === "assistant" ? (
@@ -3547,19 +4123,23 @@ export function AssistantScreen({ showToast }: { showToast: (text: string) => vo
             )}
           </div>
           <div className="assistant-compose">
-            <label className="sr-only" htmlFor="assistant-prompt">Content brief</label>
+            <label className="sr-only" htmlFor="assistant-prompt">
+              {task === "data_question" ? "Business data question" : "Content brief"}
+            </label>
             <textarea
               id="assistant-prompt"
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void sendMessage(); }}
               maxLength={4000}
-              placeholder="Describe the content you need… (Ctrl+Enter to generate)"
+              placeholder={task === "data_question"
+                ? "Ask about a lead or customer by name or email… (Ctrl+Enter to ask)"
+                : "Describe the content you need… (Ctrl+Enter to generate)"}
               rows={2}
             />
-            <button className="primary-button" type="button" onClick={() => void sendMessage()} disabled={generating || historyLoading} aria-label="Generate content">
+            <button className="primary-button" type="button" onClick={() => void sendMessage()} disabled={generating || historyLoading} aria-label={task === "data_question" ? "Ask about data" : "Generate content"}>
               {generating ? <span className="button-spinner" /> : <Send size={16} />}
-              {generating ? "Working…" : "Generate"}
+              {generating ? "Working…" : task === "data_question" ? "Ask" : "Generate"}
             </button>
           </div>
         </div>
@@ -3621,6 +4201,7 @@ export function DataScreen({
   training,
   onTrain,
   onImportSuccess,
+  datasetVersionId = null,
   onDatasetContextChange,
 }: {
   showToast: (text: string) => void;
@@ -3628,13 +4209,14 @@ export function DataScreen({
   training: boolean;
   onTrain: (datasetVersionId?: number) => Promise<boolean>;
   onImportSuccess?: (datasetId: number, datasetVersionId: number) => void;
+  datasetVersionId?: number | null;
   onDatasetContextChange?: (datasetId: number, datasetVersionId: number) => void;
 }) {
   type ImportPreview = {
     batch_id: number;
     idempotency_key: string;
-    category: "leads" | "customers" | "products";
-    detected_category: "leads" | "customers" | "products";
+    category: "leads" | "customers" | "products" | "transactions" | "campaigns" | "follow_ups" | "business_dataset";
+    detected_category: "leads" | "customers" | "products" | "transactions" | "campaigns" | "follow_ups" | "business_dataset";
     original_name: string;
     file_format: "csv" | "xlsx";
     sheet_name: string | null;
@@ -3656,7 +4238,10 @@ export function DataScreen({
     }>;
   };
 
-  const [category, setCategory] = useState<"leads" | "customers" | "products">("leads");
+  const [category, setCategory] = useState<
+    "leads" | "customers" | "products" | "transactions" | "campaigns" | "follow_ups" | "business_dataset"
+  >("leads");
+  const [appendToActive, setAppendToActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -3670,6 +4255,7 @@ export function DataScreen({
     name: string;
     description: string | null;
     is_active: boolean;
+    is_demo: boolean;
     version_count: number;
   }>>([]);
   const [selectedDatasetId, setSelectedDatasetId] = useState<number | null>(null);
@@ -3734,6 +4320,7 @@ export function DataScreen({
         name: string;
         description: string | null;
         is_active: boolean;
+        is_demo: boolean;
         version_count: number;
       }>>("/datasets");
       setDatasets(records);
@@ -3796,9 +4383,10 @@ export function DataScreen({
       const idempotency = globalThis.crypto?.randomUUID?.()
         ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const response = await fetch(
-        `${API_BASE}/imports/preview?filename=${encodeURIComponent(file.name)}&category=${category}&dataset_name=${encodeURIComponent("Imported Dataset")}`,
+        `${API_BASE}/imports/preview?filename=${encodeURIComponent(file.name)}&category=${category}&dataset_name=${encodeURIComponent("Imported Dataset")}&append_to_active=${appendToActive}`,
         {
           method: "POST",
+          credentials: "include",
           headers: {
             "Content-Type": file.name.toLowerCase().endsWith(".xlsx")
               ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -3809,6 +4397,9 @@ export function DataScreen({
           signal: AbortSignal.timeout(30_000),
         },
       );
+      if (response.status === 401) {
+        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+      }
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok) {
         const detail = typeof body === "object" && body !== null && "detail" in body
@@ -3836,10 +4427,14 @@ export function DataScreen({
         `${API_BASE}/imports/${preview.batch_id}/confirm`,
         {
           method: "POST",
+          credentials: "include",
           headers: { "X-Idempotency-Key": preview.idempotency_key },
           signal: AbortSignal.timeout(30_000),
         },
       );
+      if (response.status === 401) {
+        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+      }
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok) {
         const detail = typeof body === "object" && body !== null && "detail" in body
@@ -3886,12 +4481,34 @@ export function DataScreen({
           <div className="card-heading"><div><h2>CSV/XLSX import</h2><p>Preview only; explicit confirmation required</p></div><Upload size={19} /></div>
           <label className="filter-field">
             <span>Business category</span>
-            <select value={category} onChange={(event) => setCategory(event.target.value as "leads" | "customers" | "products")}>
+            <select value={category} onChange={(event) => {
+              const nextCategory = event.target.value as
+                | "leads" | "customers" | "products" | "transactions"
+                | "campaigns" | "follow_ups" | "business_dataset";
+              setCategory(nextCategory);
+              if (nextCategory === "business_dataset") setAppendToActive(false);
+            }}>
               <option value="leads">Leads</option>
               <option value="customers">Customers</option>
               <option value="products">Products</option>
+              <option value="transactions">Transactions</option>
+              <option value="campaigns">Campaigns</option>
+              <option value="follow_ups">Follow-ups</option>
+              <option value="business_dataset">Complete business dataset (all record types)</option>
             </select>
           </label>
+          <label className="model-data-note">
+            <input
+              type="checkbox"
+              checked={appendToActive}
+              onChange={(event) => setAppendToActive(event.target.checked)}
+              disabled={datasetVersionId === null}
+            />
+            Append to the active dataset version
+          </label>
+          {datasetVersionId === null && (
+            <p className="import-error" role="status">No active dataset version is available to append to.</p>
+          )}
           <label className="upload-area">
             <Upload size={28} />
             <strong>Choose a CSV or XLSX file</strong>
@@ -3960,7 +4577,7 @@ export function DataScreen({
               >
                 {datasets.map((dataset) => (
                   <option key={dataset.id} value={dataset.id}>
-                    {dataset.name}{dataset.is_active ? " · Active" : ""}
+                    {dataset.name}{dataset.is_demo ? " · Demo" : ""}{dataset.is_active ? " · Active" : ""}
                   </option>
                 ))}
               </select>
@@ -4152,10 +4769,11 @@ function LoginScreen({
   theme,
   onTheme,
 }: {
-  onLogin: () => void;
+  onLogin: (user: AuthenticatedUser) => void;
   theme: "light" | "dark";
   onTheme: () => void;
 }) {
+  const [mode, setMode] = useState<"login" | "register">("login");
   const [loginError, setLoginError] = useState("");
   const [loginLoading, setLoginLoading] = useState(false);
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -4164,14 +4782,18 @@ function LoginScreen({
     setLoginError("");
     setLoginLoading(true);
     try {
-      await apiRequest("/auth/login", {
+      await apiRequest(mode === "register" ? "/auth/register" : "/auth/login", {
         method: "POST",
         body: JSON.stringify({
           email: String(form.get("email") || ""),
+          ...(mode === "register"
+            ? { display_name: String(form.get("display_name") || "").trim() }
+            : {}),
           password: String(form.get("password") || ""),
         }),
       });
-      onLogin();
+      const user = await apiRequest<AuthenticatedUser>("/auth/me");
+      onLogin(user);
     } catch (error: unknown) {
       setLoginError(error instanceof Error ? error.message : "Could not sign in.");
     } finally {
@@ -4185,14 +4807,41 @@ function LoginScreen({
       </button>
       <form className="login-card" onSubmit={submit}>
         <Brand />
-        <div className="login-heading"><h1>Welcome back</h1><p>Smarter Business. Intelligent Growth.</p></div>
+        <div className="login-heading">
+          <h1>{mode === "register" ? "Create your account" : "Welcome back"}</h1>
+          <p>Smarter Business. Intelligent Growth.</p>
+        </div>
+        {mode === "register" && (
+          <label><span>Name</span><input name="display_name" type="text" maxLength={160} required /></label>
+        )}
         <label><span>Email address</span><input name="email" type="email" required /></label>
-        <label><span>Password</span><input name="password" type="password" minLength={12} required /></label>
+        <label>
+          <span>Password</span>
+          <input
+            name="password"
+            type="password"
+            minLength={12}
+            maxLength={mode === "register" ? 128 : undefined}
+            required
+          />
+        </label>
         {loginError && <p className="import-error" role="alert">{loginError}</p>}
         <button className="primary-button login-button" type="submit" disabled={loginLoading}>
-          {loginLoading ? "Signing in…" : "Sign in"} <ArrowRight size={16} />
+          {loginLoading
+            ? mode === "register" ? "Creating account…" : "Signing in…"
+            : mode === "register" ? "Create account" : "Sign in"} <ArrowRight size={16} />
         </button>
-        <small>Demo workspace · No credentials are transmitted</small>
+        <button
+          className="secondary-button"
+          type="button"
+          onClick={() => {
+            setMode((current) => current === "login" ? "register" : "login");
+            setLoginError("");
+          }}
+        >
+          {mode === "register" ? "Already have an account? Sign in" : "New here? Create an account"}
+        </button>
+        <small>Your credentials are submitted to the configured backend.</small>
       </form>
     </main>
   );

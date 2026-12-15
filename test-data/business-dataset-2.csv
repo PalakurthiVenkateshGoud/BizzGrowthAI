@@ -1,0 +1,86 @@
+record_type,name,phone,source,status,engagement_score,lead_date,segment,lifetime_value,sentiment,reference,customer_email,amount,currency,transaction_date,description,objective,platform,budget,campaign_status,audience_customer_emails,audience_lead_emails,reach,clicks,conversions,lead_email,due_at,follow_up_status,priority,channel,message
+customer,Finley Young,+1-303-555-2200,,,,,New,550,Negative,,d2.customer001@example.com,,,,,,,,,,,,,,,,,,,
+customer,Harper Zhao,+1-303-555-2201,,,,,Core,675,Positive,,d2.customer002@example.com,,,,,,,,,,,,,,,,,,,
+customer,Logan Bennett,+1-303-555-2202,,,,,Loyal,800,Neutral,,d2.customer003@example.com,,,,,,,,,,,,,,,,,,,
+customer,Micah Carter,+1-303-555-2203,,,,,Growth,925,Negative,,d2.customer004@example.com,,,,,,,,,,,,,,,,,,,
+customer,Noah Diaz,+1-303-555-2204,,,,,At Risk,1050,Positive,,d2.customer005@example.com,,,,,,,,,,,,,,,,,,,
+customer,Sage Ellis,+1-303-555-2205,,,,,New,1175,Neutral,,d2.customer006@example.com,,,,,,,,,,,,,,,,,,,
+customer,Toby Foster,+1-303-555-2206,,,,,Core,1300,Negative,,d2.customer007@example.com,,,,,,,,,,,,,,,,,,,
+customer,Dakota Garcia,+1-303-555-2207,,,,,Loyal,1425,Positive,,d2.customer008@example.com,,,,,,,,,,,,,,,,,,,
+customer,Ellis Hayes,+1-303-555-2208,,,,,Growth,1550,Neutral,,d2.customer009@example.com,,,,,,,,,,,,,,,,,,,
+customer,Avery Ibrahim,+1-303-555-2209,,,,,At Risk,1675,Negative,,d2.customer010@example.com,,,,,,,,,,,,,,,,,,,
+customer,Riley Jensen,+1-303-555-2210,,,,,New,1800,Positive,,d2.customer011@example.com,,,,,,,,,,,,,,,,,,,
+customer,Morgan Kim,+1-303-555-2211,,,,,Core,1925,Neutral,,d2.customer012@example.com,,,,,,,,,,,,,,,,,,,
+customer,Jordan Lopez,+1-303-555-2212,,,,,Loyal,2050,Negative,,d2.customer013@example.com,,,,,,,,,,,,,,,,,,,
+customer,Taylor Miller,+1-303-555-2213,,,,,Growth,2175,Positive,,d2.customer014@example.com,,,,,,,,,,,,,,,,,,,
+customer,Casey Nguyen,+1-303-555-2214,,,,,At Risk,2300,Neutral,,d2.customer015@example.com,,,,,,,,,,,,,,,,,,,
+customer,Quinn Olsen,+1-303-555-2215,,,,,New,2425,Negative,,d2.customer016@example.com,,,,,,,,,,,,,,,,,,,
+customer,Reese Patel,+1-303-555-2216,,,,,Core,2550,Positive,,d2.customer017@example.com,,,,,,,,,,,,,,,,,,,
+customer,Parker Quinn,+1-303-555-2217,,,,,Loyal,2675,Neutral,,d2.customer018@example.com,,,,,,,,,,,,,,,,,,,
+customer,Skyler Reed,+1-303-555-2218,,,,,Growth,2800,Negative,,d2.customer019@example.com,,,,,,,,,,,,,,,,,,,
+customer,Rowan Shah,+1-303-555-2219,,,,,At Risk,2925,Positive,,d2.customer020@example.com,,,,,,,,,,,,,,,,,,,
+lead,Quinn Hayes,+1-202-555-1200,Website,new,52,2026-11-22,,,,,,,,,,,,,,,,,,,d2.lead001@example.com,,,,,
+lead,Reese Ibrahim,+1-202-555-1201,Referral,new,63,2026-11-25,,,,,,,,,,,,,,,,,,,d2.lead002@example.com,,,,,
+lead,Parker Jensen,+1-202-555-1202,LinkedIn,new,74,2026-11-28,,,,,,,,,,,,,,,,,,,d2.lead003@example.com,,,,,
+lead,Skyler Kim,+1-202-555-1203,Trade Show,new,85,2026-12-01,,,,,,,,,,,,,,,,,,,d2.lead004@example.com,,,,,
+lead,Rowan Lopez,+1-202-555-1204,Partner,new,96,2026-12-04,,,,,,,,,,,,,,,,,,,d2.lead005@example.com,,,,,
+lead,Jamie Miller,+1-202-555-1205,Website,contacted,46,2026-12-07,,,,,,,,,,,,,,,,,,,d2.lead006@example.com,,,,,
+lead,Alex Nguyen,+1-202-555-1206,Referral,contacted,57,2026-12-10,,,,,,,,,,,,,,,,,,,d2.lead007@example.com,,,,,
+lead,Cameron Olsen,+1-202-555-1207,LinkedIn,contacted,68,2026-12-13,,,,,,,,,,,,,,,,,,,d2.lead008@example.com,,,,,
+lead,Drew Patel,+1-202-555-1208,Trade Show,contacted,79,2026-11-21,,,,,,,,,,,,,,,,,,,d2.lead009@example.com,,,,,
+lead,Emerson Quinn,+1-202-555-1209,Partner,contacted,90,2026-11-24,,,,,,,,,,,,,,,,,,,d2.lead010@example.com,,,,,
+lead,Finley Reed,+1-202-555-1210,Website,interested,40,2026-11-27,,,,,,,,,,,,,,,,,,,d2.lead011@example.com,,,,,
+lead,Harper Shah,+1-202-555-1211,Referral,interested,51,2026-11-30,,,,,,,,,,,,,,,,,,,d2.lead012@example.com,,,,,
+lead,Logan Turner,+1-202-555-1212,LinkedIn,interested,62,2026-12-03,,,,,,,,,,,,,,,,,,,d2.lead013@example.com,,,,,
+lead,Micah Usman,+1-202-555-1213,Trade Show,interested,73,2026-12-06,,,,,,,,,,,,,,,,,,,d2.lead014@example.com,,,,,
+lead,Noah Vega,+1-202-555-1214,Partner,interested,84,2026-12-09,,,,,,,,,,,,,,,,,,,d2.lead015@example.com,,,,,
+lead,Sage Wright,+1-202-555-1215,Website,converted,95,2026-12-12,,,,,,,,,,,,,,,,,,,d2.lead016@example.com,,,,,
+lead,Toby Xu,+1-202-555-1216,Referral,converted,45,2026-11-20,,,,,,,,,,,,,,,,,,,d2.lead017@example.com,,,,,
+lead,Dakota Young,+1-202-555-1217,LinkedIn,converted,56,2026-11-23,,,,,,,,,,,,,,,,,,,d2.lead018@example.com,,,,,
+lead,Ellis Zhao,+1-202-555-1218,Trade Show,converted,67,2026-11-26,,,,,,,,,,,,,,,,,,,d2.lead019@example.com,,,,,
+lead,Avery Bennett,+1-202-555-1219,Partner,converted,78,2026-11-29,,,,,,,,,,,,,,,,,,,d2.lead020@example.com,,,,,
+lead,Riley Carter,+1-202-555-1220,Website,lost,89,2026-12-02,,,,,,,,,,,,,,,,,,,d2.lead021@example.com,,,,,
+lead,Morgan Diaz,+1-202-555-1221,Referral,lost,39,2026-12-05,,,,,,,,,,,,,,,,,,,d2.lead022@example.com,,,,,
+lead,Jordan Ellis,+1-202-555-1222,LinkedIn,lost,50,2026-12-08,,,,,,,,,,,,,,,,,,,d2.lead023@example.com,,,,,
+lead,Taylor Foster,+1-202-555-1223,Trade Show,lost,61,2026-12-11,,,,,,,,,,,,,,,,,,,d2.lead024@example.com,,,,,
+lead,Casey Garcia,+1-202-555-1224,Partner,lost,72,2026-12-14,,,,,,,,,,,,,,,,,,,d2.lead025@example.com,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0001,d2.customer001@example.com,258.00,USD,2026-11-22,Fictional order 1 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0002,d2.customer002@example.com,295.00,USD,2026-11-23,Fictional order 2 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0003,d2.customer003@example.com,332.00,USD,2026-11-24,Fictional order 3 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0004,d2.customer004@example.com,369.00,USD,2026-11-25,Fictional order 4 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0005,d2.customer005@example.com,406.00,USD,2026-11-26,Fictional order 5 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0006,d2.customer006@example.com,443.00,USD,2026-11-27,Fictional order 6 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0007,d2.customer007@example.com,480.00,USD,2026-11-28,Fictional order 7 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0008,d2.customer008@example.com,517.00,USD,2026-11-29,Fictional order 8 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0009,d2.customer009@example.com,554.00,USD,2026-11-30,Fictional order 9 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0010,d2.customer010@example.com,591.00,USD,2026-12-01,Fictional order 10 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0011,d2.customer011@example.com,628.00,USD,2026-12-02,Fictional order 11 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0012,d2.customer012@example.com,665.00,USD,2026-12-03,Fictional order 12 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0013,d2.customer013@example.com,702.00,USD,2026-12-04,Fictional order 13 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0014,d2.customer014@example.com,739.00,USD,2026-12-05,Fictional order 14 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0015,d2.customer015@example.com,776.00,USD,2026-12-06,Fictional order 15 for D2,,,,,,,,,,,,,,,
+transaction,,,,completed,,,,,,D2-ORD-0016,d2.customer016@example.com,813.00,USD,2026-12-07,Fictional order 16 for D2,,,,,,,,,,,,,,,
+transaction,,,,refunded,,,,,,D2-ORD-0017,d2.customer017@example.com,850.00,USD,2026-12-08,Fictional order 17 for D2,,,,,,,,,,,,,,,
+transaction,,,,refunded,,,,,,D2-ORD-0018,d2.customer018@example.com,887.00,USD,2026-12-09,Fictional order 18 for D2,,,,,,,,,,,,,,,
+transaction,,,,pending,,,,,,D2-ORD-0019,d2.customer019@example.com,924.00,USD,2026-12-10,Fictional order 19 for D2,,,,,,,,,,,,,,,
+transaction,,,,cancelled,,,,,,D2-ORD-0020,d2.customer020@example.com,961.00,USD,2026-12-11,Fictional order 20 for D2,,,,,,,,,,,,,,,
+campaign,D2 Community 1,,,,,,,,,,,,,,,Increase awareness,Email,700.00,active,d2.customer001@example.com;d2.customer002@example.com;d2.customer003@example.com;d2.customer004@example.com,d2.lead001@example.com;d2.lead002@example.com;d2.lead003@example.com;d2.lead004@example.com;d2.lead005@example.com,1980,136,22,,,,,,
+campaign,D2 Community 2,,,,,,,,,,,,,,,Generate qualified leads,LinkedIn,975.00,active,d2.customer005@example.com;d2.customer006@example.com;d2.customer007@example.com;d2.customer008@example.com,d2.lead006@example.com;d2.lead007@example.com;d2.lead008@example.com;d2.lead009@example.com;d2.lead010@example.com,2620,173,28,,,,,,
+campaign,D2 Community 3,,,,,,,,,,,,,,,Retain customers,Facebook,1250.00,paused,d2.customer009@example.com;d2.customer010@example.com;d2.customer011@example.com;d2.customer012@example.com,d2.lead011@example.com;d2.lead012@example.com;d2.lead013@example.com;d2.lead014@example.com;d2.lead015@example.com,3260,210,34,,,,,,
+campaign,D2 Community 4,,,,,,,,,,,,,,,Promote service,Instagram,1525.00,scheduled,d2.customer013@example.com;d2.customer014@example.com;d2.customer015@example.com;d2.customer016@example.com,d2.lead016@example.com;d2.lead017@example.com;d2.lead018@example.com;d2.lead019@example.com;d2.lead020@example.com,3900,247,40,,,,,,
+campaign,D2 Community 5,,,,,,,,,,,,,,,Drive engagement,Website,1800.00,completed,d2.customer017@example.com;d2.customer018@example.com;d2.customer019@example.com;d2.customer020@example.com,d2.lead021@example.com;d2.lead022@example.com;d2.lead023@example.com;d2.lead024@example.com;d2.lead025@example.com,4540,284,46,,,,,,
+follow_up,,,,,,,,,,,,,,,,,,,,,,,,,d2.lead001@example.com,2026-12-20T14:00:00,pending,urgent,email,Synthetic urgent priority follow-up 1.
+follow_up,,,,,,,,,,,,,,,,,,,,,,,,,d2.lead002@example.com,2026-12-21T14:00:00,pending,high,phone,Synthetic high priority follow-up 2.
+follow_up,,,,,,,,,,,,,,,,,,,,,,,,,d2.lead003@example.com,2026-12-22T14:00:00,pending,high,whatsapp,Synthetic high priority follow-up 3.
+follow_up,,,,,,,,,,,,,,,,,,,,,,,,,d2.lead004@example.com,2026-12-23T14:00:00,pending,normal,in_person,Synthetic normal priority follow-up 4.
+follow_up,,,,,,,,,,,,,,,,,,,,,,,,,d2.lead005@example.com,2026-12-24T14:00:00,pending,normal,email,Synthetic normal priority follow-up 5.
+follow_up,,,,,,,,,,,,,,,,,,,,,,,,,d2.lead006@example.com,2026-12-25T14:00:00,pending,low,phone,Synthetic low priority follow-up 6.
+follow_up,,,,,,,,,,,,,,,,,,,,,,,,,d2.lead007@example.com,2026-12-08T14:00:00,overdue,urgent,whatsapp,Synthetic urgent priority follow-up 7.
+follow_up,,,,,,,,,,,,,,,,,,,,,,,,,d2.lead008@example.com,2026-12-07T14:00:00,overdue,high,in_person,Synthetic high priority follow-up 8.
+follow_up,,,,,,,,,,,,,,,,,,,,,,,,,d2.lead009@example.com,2026-12-10T14:00:00,overdue,normal,email,Synthetic normal priority follow-up 9.
+follow_up,,,,,,,,,,,,,,,,,,,,,,,,,d2.lead010@example.com,2026-12-09T14:00:00,overdue,low,phone,Synthetic low priority follow-up 10.
+follow_up,,,,,,,,,,,d2.customer001@example.com,,,,,,,,,,,,,,,2026-12-07T14:00:00,completed,normal,whatsapp,Synthetic normal priority follow-up 11.
+follow_up,,,,,,,,,,,d2.customer002@example.com,,,,,,,,,,,,,,,2026-12-06T14:00:00,completed,high,in_person,Synthetic high priority follow-up 12.
+follow_up,,,,,,,,,,,d2.customer003@example.com,,,,,,,,,,,,,,,2026-12-08T14:00:00,completed,normal,email,Synthetic normal priority follow-up 13.
+follow_up,,,,,,,,,,,d2.customer004@example.com,,,,,,,,,,,,,,,2026-12-29T14:00:00,cancelled,low,phone,Synthetic low priority follow-up 14.
+follow_up,,,,,,,,,,,d2.customer005@example.com,,,,,,,,,,,,,,,2026-12-28T14:00:00,cancelled,normal,whatsapp,Synthetic normal priority follow-up 15.

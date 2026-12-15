@@ -1,13 +1,16 @@
 from datetime import datetime
 import time
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.database.connection import get_db
 from app.models import User
+from app.database.seed import seed_demo_dataset
 from app.services.auth import (
+    SESSION_LIFETIME_HOURS,
     create_session,
     get_current_user,
     hash_password,
@@ -46,7 +49,19 @@ class AuthUserResponse(BaseModel):
 
 class AuthResponse(BaseModel):
     user: AuthUserResponse
-    session_token: str
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        "bizzgrowth_session",
+        token,
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="lax",
+        path="/",
+        max_age=SESSION_LIFETIME_HOURS * 60 * 60,
+    )
+    response.headers["Cache-Control"] = "no-store"
 
 
 def _check_login_rate_limit(email: str) -> None:
@@ -74,18 +89,13 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
         is_active=True,
     )
     db.add(user)
+    db.flush()
+    seed_demo_dataset(db, user.id)
     db.commit()
     db.refresh(user)
     token = create_session(db, user)
-    response.set_cookie(
-        "bizzgrowth_session",
-        token,
-        httponly=True,
-        samesite="lax",
-        secure=False,
-        max_age=24 * 60 * 60,
-    )
-    return AuthResponse(user=AuthUserResponse.model_validate(user), session_token=token)
+    _set_session_cookie(response, token)
+    return AuthResponse(user=AuthUserResponse.model_validate(user))
 
 
 @router.post("/auth/login", response_model=AuthResponse)
@@ -96,19 +106,16 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
     if user is None or not user.is_active or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password.")
     token = create_session(db, user)
-    response.set_cookie(
-        "bizzgrowth_session",
-        token,
-        httponly=True,
-        samesite="lax",
-        secure=False,
-        max_age=24 * 60 * 60,
-    )
-    return AuthResponse(user=AuthUserResponse.model_validate(user), session_token=token)
+    _set_session_cookie(response, token)
+    return AuthResponse(user=AuthUserResponse.model_validate(user))
 
 
 @router.get("/auth/me", response_model=AuthUserResponse)
-def me(user: User = Depends(get_current_user)) -> AuthUserResponse:
+def me(
+    response: Response,
+    user: User = Depends(get_current_user),
+) -> AuthUserResponse:
+    response.headers["Cache-Control"] = "no-store"
     return AuthUserResponse.model_validate(user)
 
 
@@ -116,11 +123,17 @@ def me(user: User = Depends(get_current_user)) -> AuthUserResponse:
 def logout(
     response: Response,
     request: Request,
-    x_session_token: str | None = Header(default=None, alias="X-Session-Token"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
-    token = x_session_token or request.cookies.get("bizzgrowth_session")
+    token = request.cookies.get("bizzgrowth_session")
     if token:
         revoke_session(db, token)
-    response.delete_cookie("bizzgrowth_session")
+    response.delete_cookie(
+        "bizzgrowth_session",
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="lax",
+        path="/",
+    )
+    response.headers["Cache-Control"] = "no-store"

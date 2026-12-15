@@ -3,7 +3,12 @@ from sqlalchemy.orm import Session
 
 from app.database.connection import Base
 from app.models import Lead
-from app.services.lead_scoring import LeadScoringModel
+from app.services.lead_scoring import (
+    LeadScoringModel,
+    clear_scoped_models,
+    model_for_session,
+)
+from app.services.ownership import set_authenticated_user_id
 
 
 def test_training_reports_insufficient_labeled_data(tmp_path):
@@ -74,3 +79,24 @@ def test_training_evaluates_and_predicts_from_labeled_outcomes(tmp_path):
         low_prediction = model.predict(low_engagement)
         assert high_prediction["conversion_probability"] > low_prediction["conversion_probability"]
         assert high_prediction["score"] == round(high_prediction["conversion_probability"] * 100)
+
+
+def test_scoped_model_state_is_separate_by_owner_and_dataset_version(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'scoped-models.db'}")
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as db:
+            set_authenticated_user_id(db, 101)
+            first_version_model = model_for_session(db, dataset_version_id=11)
+            another_version_model = model_for_session(db, dataset_version_id=12)
+            first_version_model.last_result = {"status": "trained"}
+
+            assert model_for_session(db, dataset_version_id=11) is first_version_model
+            assert another_version_model.last_result is None
+
+            set_authenticated_user_id(db, 202)
+            other_owner_model = model_for_session(db, dataset_version_id=11)
+            assert other_owner_model.last_result is None
+            assert other_owner_model is not first_version_model
+    finally:
+        clear_scoped_models()

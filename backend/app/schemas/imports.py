@@ -7,7 +7,15 @@ class ImportSourceRowResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_row_number: int
-    category: Literal["leads", "customers", "products"]
+    category: Literal[
+        "leads",
+        "customers",
+        "products",
+        "transactions",
+        "campaigns",
+        "follow_ups",
+        "business_dataset",
+    ]
     raw: dict[str, object]
     normalized: dict[str, object] | None
     errors: list[str]
@@ -22,8 +30,24 @@ class ImportPreviewResponse(BaseModel):
 
     batch_id: int
     idempotency_key: str
-    category: Literal["leads", "customers", "products"]
-    detected_category: Literal["leads", "customers", "products"]
+    category: Literal[
+        "leads",
+        "customers",
+        "products",
+        "transactions",
+        "campaigns",
+        "follow_ups",
+        "business_dataset",
+    ]
+    detected_category: Literal[
+        "leads",
+        "customers",
+        "products",
+        "transactions",
+        "campaigns",
+        "follow_ups",
+        "business_dataset",
+    ]
     original_name: str
     file_format: Literal["csv", "xlsx"]
     sheet_name: str | None

@@ -3,6 +3,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
@@ -41,7 +42,12 @@ def list_datasets(
 ) -> list[dict]:
     query = db.query(BusinessDataset)
     if not include_archived:
-        query = query.filter(BusinessDataset.is_active.is_(True))
+        query = query.filter(
+            or_(
+                BusinessDataset.is_active.is_(True),
+                BusinessDataset.is_demo.is_(True),
+            )
+        )
     datasets = query.order_by(BusinessDataset.created_at.desc()).all()
     return [
         {
@@ -49,6 +55,7 @@ def list_datasets(
             "name": dataset.name,
             "description": dataset.description,
             "is_active": dataset.is_active,
+            "is_demo": dataset.is_demo,
             "created_at": dataset.created_at,
             "updated_at": dataset.updated_at,
             "version_count": len(dataset.versions),
@@ -108,6 +115,7 @@ def get_dataset(
         "name": dataset.name,
         "description": dataset.description,
         "is_active": dataset.is_active,
+        "is_demo": dataset.is_demo,
         "created_at": dataset.created_at,
         "updated_at": dataset.updated_at,
         "versions": result,
@@ -198,9 +206,14 @@ def activate_dataset_version(
     if version.status != "ready":
         raise HTTPException(status_code=409, detail="Only a ready dataset version can be activated.")
     try:
+        db.query(BusinessDataset).filter(
+            BusinessDataset.is_active.is_(True),
+            BusinessDataset.id != dataset.id,
+        ).update({BusinessDataset.is_active: False})
         db.query(DatasetVersion).filter(
             DatasetVersion.dataset_id == dataset.id
         ).update({DatasetVersion.is_active: False})
+        dataset.is_active = True
         version.is_active = True
         dataset.updated_at = datetime.utcnow()
         _audit(
@@ -257,17 +270,26 @@ def restore_dataset(
     dataset = db.get(BusinessDataset, dataset_id)
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found.")
+    db.query(BusinessDataset).filter(
+        BusinessDataset.is_active.is_(True),
+        BusinessDataset.id != dataset.id,
+    ).update({BusinessDataset.is_active: False})
     dataset.is_active = True
-    archived_versions = (
+    versions = (
         db.query(DatasetVersion)
         .filter(
             DatasetVersion.dataset_id == dataset.id,
-            DatasetVersion.status == "archived",
+            DatasetVersion.status.in_(("ready", "archived")),
         )
+        .order_by(DatasetVersion.version_number.desc(), DatasetVersion.id.desc())
         .all()
     )
-    for version in archived_versions:
-        version.status = "ready"
+    active_version = versions[0] if versions else None
+    for version in versions:
+        if version.status == "archived":
+            version.status = "ready"
+        version.is_active = version is active_version
+    dataset.updated_at = datetime.utcnow()
     _audit(
         db,
         dataset_id=dataset.id,

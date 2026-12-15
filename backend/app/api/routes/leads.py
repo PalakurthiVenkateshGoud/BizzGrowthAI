@@ -4,29 +4,40 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
-from app.models import Lead as LeadModel
+from app.models import FollowUp, Lead as LeadModel
 from app.schemas.entities import Lead, LeadCreate, LeadUpdate
-from app.services.lead_scoring import lead_scoring_model
+from app.services.lead_scoring import LeadScoringModel, model_for_session
 from app.services.dataset_context import resolve_dataset_context
 
 router = APIRouter()
 
 
-def _apply_prediction(record: LeadModel) -> bool:
-    if not lead_scoring_model.is_ready:
+def _apply_prediction(record: LeadModel, db: Session) -> bool:
+    model = model_for_session(db, dataset_version_id=record.dataset_version_id)
+    if not model.is_ready:
         return False
-    prediction = lead_scoring_model.predict(record)
+    prediction = model.predict(record)
     record.score = prediction["score"]
     record.conversion_probability = prediction["conversion_probability"]
     record.classification = prediction["classification"]
     return True
 
 
-def _training_counts(db: Session) -> dict[str, int]:
-    records = db.query(LeadModel).filter(LeadModel.status.in_(("converted", "lost"))).all()
+def _training_counts(
+    db: Session,
+    dataset_version_id: int | None,
+    model: LeadScoringModel,
+) -> dict[str, int]:
+    query = db.query(LeadModel).filter(LeadModel.status.in_(("converted", "lost")))
+    if dataset_version_id is not None:
+        query = query.filter(
+            LeadModel.dataset_version_id == dataset_version_id,
+            LeadModel.source_row_id.is_not(None),
+        )
+    records = query.all()
     historical = [record for record in records if not record.is_demo and not record.is_training_sample]
     demo = [record for record in records if record.is_demo or record.is_training_sample]
-    use_historical = lead_scoring_model._has_enough_data(historical)
+    use_historical = model._has_enough_data(historical)
     selected = historical if use_historical else historical + demo
     converted = sum(record.status == "converted" for record in selected)
     lost = sum(record.status == "lost" for record in selected)
@@ -35,19 +46,22 @@ def _training_counts(db: Session) -> dict[str, int]:
 
 @router.get("/leads/model/status")
 def model_status(db: Session = Depends(get_db)) -> dict[str, Any]:
-    if lead_scoring_model.last_result is not None:
-        return lead_scoring_model.last_result
-    if lead_scoring_model.metrics is not None:
+    context = resolve_dataset_context(db)
+    dataset_version_id = context.id if context is not None else None
+    model = model_for_session(db, dataset_version_id=dataset_version_id)
+    if model.last_result is not None:
+        return model.last_result
+    if model.metrics is not None:
         return {
             "status": "trained",
             "model_ready": True,
-            "sample_counts": _training_counts(db),
-            "evaluation": lead_scoring_model.metrics,
+            "sample_counts": _training_counts(db, dataset_version_id, model),
+            "evaluation": model.metrics,
         }
     return {
         "status": "not_trained",
         "model_ready": False,
-        "sample_counts": _training_counts(db),
+        "sample_counts": _training_counts(db, dataset_version_id, model),
         "message": "Train the model to score leads.",
     }
 
@@ -57,23 +71,29 @@ def train_model(
     dataset_version_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    if dataset_version_id is not None:
-        from app.models import DatasetVersion
-        version = db.get(DatasetVersion, dataset_version_id)
-        if version is None:
-            raise HTTPException(status_code=404, detail="Dataset version not found")
-        if version.status != "ready":
-            raise HTTPException(status_code=409, detail="Dataset version is not ready")
-    result = lead_scoring_model.train(
+    context = resolve_dataset_context(db, dataset_version_id=dataset_version_id)
+    if dataset_version_id is not None and context is None:
+        raise HTTPException(status_code=404, detail="Dataset version not found")
+    if context is not None and context.status != "ready":
+        raise HTTPException(status_code=409, detail="Dataset version is not ready")
+    selected_version_id = context.id if context is not None else None
+    model = model_for_session(db, dataset_version_id=selected_version_id)
+    result = model.train(
         db,
-        dataset_version_id=dataset_version_id,
+        dataset_version_id=selected_version_id,
     )
     if result["model_ready"]:
-        for record in db.query(LeadModel).filter(
+        query = db.query(LeadModel).filter(
             LeadModel.status.notin_(("converted", "lost")),
             LeadModel.is_training_sample.is_(False),
-        ).all():
-            _apply_prediction(record)
+        )
+        if selected_version_id is not None:
+            query = query.filter(
+                LeadModel.dataset_version_id == selected_version_id,
+                LeadModel.source_row_id.is_not(None),
+            )
+        for record in query.all():
+            _apply_prediction(record, db)
         db.commit()
     return result
 
@@ -83,7 +103,12 @@ def score_open_leads(
     dataset_version_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    if not lead_scoring_model.is_ready:
+    context = resolve_dataset_context(db, dataset_version_id=dataset_version_id)
+    if dataset_version_id is not None and context is None:
+        raise HTTPException(status_code=404, detail="Dataset version not found.")
+    selected_version_id = context.id if context is not None else None
+    model = model_for_session(db, dataset_version_id=selected_version_id)
+    if not model.is_ready:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Lead scoring model is not trained. Train it with enough Converted and Lost outcomes first.",
@@ -92,14 +117,14 @@ def score_open_leads(
         LeadModel.status.notin_(("converted", "lost")),
         LeadModel.is_training_sample.is_(False),
     )
-    if dataset_version_id is not None:
+    if selected_version_id is not None:
         query = query.filter(
-            LeadModel.dataset_version_id == dataset_version_id,
+            LeadModel.dataset_version_id == selected_version_id,
             LeadModel.source_row_id.is_not(None),
         )
     records = query.all()
     for record in records:
-        _apply_prediction(record)
+        _apply_prediction(record, db)
     db.commit()
     return {"scored": len(records), "model_ready": True}
 
@@ -165,7 +190,7 @@ def create_lead(payload: LeadCreate, db: Session = Depends(get_db)) -> LeadModel
     record = LeadModel(**values, score=0, classification="Cold")
     db.add(record)
     db.flush()
-    _apply_prediction(record)
+    _apply_prediction(record, db)
     db.commit()
     db.refresh(record)
     return record
@@ -176,7 +201,7 @@ def score_lead(record_id: int, db: Session = Depends(get_db)) -> LeadModel:
     record = db.get(LeadModel, record_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Lead not found")
-    if not _apply_prediction(record):
+    if not _apply_prediction(record, db):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Lead scoring model is not trained. Train it with enough Converted and Lost outcomes first.",
@@ -207,8 +232,9 @@ def update_lead(
     for field, value in changes.items():
         setattr(record, field, value)
     if {"source", "engagement_score"} & changes.keys() and record.status not in {"converted", "lost"}:
-        if lead_scoring_model.is_ready:
-            _apply_prediction(record)
+        model = model_for_session(db, dataset_version_id=record.dataset_version_id)
+        if model.is_ready:
+            _apply_prediction(record, db)
         else:
             record.score = 0
             record.classification = "Cold"
@@ -223,5 +249,14 @@ def delete_lead(record_id: int, db: Session = Depends(get_db)) -> None:
     record = db.get(LeadModel, record_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Lead not found")
+    (
+        db.query(FollowUp)
+        .filter(
+            FollowUp.lead_id == record.id,
+            FollowUp.owner_id == record.owner_id,
+            FollowUp.dataset_version_id == record.dataset_version_id,
+        )
+        .delete(synchronize_session=False)
+    )
     db.delete(record)
     db.commit()

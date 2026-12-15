@@ -4,13 +4,15 @@ import secrets
 import base64
 from datetime import datetime, timedelta
 
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
 from app.models import AuthSession, User
+from app.services.ownership import set_authenticated_user_id
 
 PBKDF2_ITERATIONS = 240_000
+SESSION_LIFETIME_HOURS = 24
 
 
 def normalize_email(email: str) -> str:
@@ -53,7 +55,11 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
-def create_session(db: Session, user: User, lifetime_hours: int = 24) -> str:
+def create_session(
+    db: Session,
+    user: User,
+    lifetime_hours: int = SESSION_LIFETIME_HOURS,
+) -> str:
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     db.add(AuthSession(
@@ -75,13 +81,9 @@ def revoke_session(db: Session, token: str) -> None:
 
 def get_current_user(
     request: Request,
-    x_session_token: str | None = Header(default=None, alias="X-Session-Token"),
     db: Session = Depends(get_db),
 ) -> User:
-    token = x_session_token
-    if not token:
-        cookie_token = request.cookies.get("bizzgrowth_session")
-        token = cookie_token
+    token = request.cookies.get("bizzgrowth_session")
     if not token:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
 
@@ -96,4 +98,5 @@ def get_current_user(
     user = db.get(User, session.user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    set_authenticated_user_id(db, user.id)
     return user

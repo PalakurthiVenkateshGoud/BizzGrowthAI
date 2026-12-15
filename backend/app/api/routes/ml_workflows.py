@@ -4,8 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
-from app.models import DatasetAuditRecord, DatasetVersion, Lead, MLWorkflow
-from app.services.lead_scoring import lead_scoring_model
+from app.models import DatasetAuditRecord, Lead, MLWorkflow
+from app.services.dataset_context import resolve_dataset_context
+from app.services.lead_scoring import model_for_session
 
 router = APIRouter()
 
@@ -46,14 +47,15 @@ def train_lead_workflow(
     dataset_version_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> dict:
-    if dataset_version_id is not None:
-        version = db.get(DatasetVersion, dataset_version_id)
-        if version is None:
-            raise HTTPException(status_code=404, detail="Dataset version not found.")
-        if version.status != "ready":
-            raise HTTPException(status_code=409, detail="Dataset version is not ready.")
+    version = resolve_dataset_context(db, dataset_version_id=dataset_version_id)
+    if dataset_version_id is not None and version is None:
+        raise HTTPException(status_code=404, detail="Dataset version not found.")
+    if version is not None and version.status != "ready":
+        raise HTTPException(status_code=409, detail="Dataset version is not ready.")
+    selected_version_id = version.id if version is not None else None
+    model = model_for_session(db, dataset_version_id=selected_version_id)
 
-    result = lead_scoring_model.train(db, dataset_version_id=dataset_version_id)
+    result = model.train(db, dataset_version_id=selected_version_id)
     workflow = None
 
     if result.get("model_ready"):
@@ -61,27 +63,27 @@ def train_lead_workflow(
             Lead.status.notin_(("converted", "lost")),
             Lead.is_training_sample.is_(False),
         )
-        if dataset_version_id is not None:
+        if selected_version_id is not None:
             lead_query = lead_query.filter(
-                Lead.dataset_version_id == dataset_version_id,
+                Lead.dataset_version_id == selected_version_id,
                 Lead.source_row_id.is_not(None),
             )
         for lead in lead_query.all():
-            prediction = lead_scoring_model.predict(lead)
+            prediction = model.predict(lead)
             lead.score = prediction["score"]
             lead.conversion_probability = prediction["conversion_probability"]
             lead.classification = prediction["classification"]
-        if dataset_version_id is None:
+        if selected_version_id is None:
             db.commit()
 
-    if dataset_version_id is not None:
+    if selected_version_id is not None:
         workflow = db.query(MLWorkflow).filter(
-            MLWorkflow.dataset_version_id == dataset_version_id,
+            MLWorkflow.dataset_version_id == selected_version_id,
             MLWorkflow.name == "lead-conversion",
         ).first()
         if workflow is None:
             workflow = MLWorkflow(
-                dataset_version_id=dataset_version_id,
+                dataset_version_id=selected_version_id,
                 name="lead-conversion",
             )
             db.add(workflow)
@@ -95,7 +97,7 @@ def train_lead_workflow(
             "class_weight": "balanced",
             "random_state": 42,
             "feature_schema": ["source", "engagement_score"],
-            "dataset_version_id": dataset_version_id,
+            "dataset_version_id": selected_version_id,
         })
         workflow.evaluation_json = json.dumps(
             result.get("evaluation"),
@@ -106,7 +108,7 @@ def train_lead_workflow(
         workflow.artifact_key = None
         db.add(DatasetAuditRecord(
             dataset_id=version.dataset_id,
-            dataset_version_id=dataset_version_id,
+            dataset_version_id=selected_version_id,
             action="lead_ml_workflow_" + workflow.status,
             details_json=json.dumps({
                 "sample_counts": result.get("sample_counts"),

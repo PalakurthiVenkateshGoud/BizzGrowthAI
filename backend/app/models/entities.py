@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
@@ -6,6 +7,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -19,7 +21,15 @@ def utcnow() -> datetime:
     return datetime.utcnow()
 
 
-class Lead(Base):
+class OwnedRecord:
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"),
+        nullable=True,
+        index=True,
+    )
+
+
+class Lead(OwnedRecord, Base):
     __tablename__ = "leads"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -48,7 +58,7 @@ class Lead(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
-class Customer(Base):
+class Customer(OwnedRecord, Base):
     __tablename__ = "customers"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -73,7 +83,7 @@ class Customer(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
-class Product(Base):
+class Product(OwnedRecord, Base):
     __tablename__ = "products"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -97,7 +107,48 @@ class Product(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
-class Campaign(Base):
+class Transaction(OwnedRecord, Base):
+    __tablename__ = "transactions"
+    __table_args__ = (
+        UniqueConstraint(
+            "dataset_version_id",
+            "reference",
+            name="uq_transactions_version_reference",
+        ),
+        CheckConstraint("amount > 0", name="ck_transactions_positive_amount"),
+        CheckConstraint(
+            "status IN ('completed','pending','refunded','cancelled')",
+            name="ck_transactions_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    reference: Mapped[str] = mapped_column(String(100), nullable=False)
+    customer_id: Mapped[int] = mapped_column(
+        ForeignKey("customers.id"),
+        nullable=False,
+        index=True,
+    )
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    description: Mapped[str | None] = mapped_column(String(255))
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    dataset_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("dataset_versions.id"),
+        nullable=True,
+        index=True,
+    )
+    source_row_id: Mapped[int | None] = mapped_column(
+        ForeignKey("source_rows.id"),
+        nullable=True,
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Campaign(OwnedRecord, Base):
     __tablename__ = "campaigns"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -119,7 +170,7 @@ class Campaign(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
-class CampaignImage(Base):
+class CampaignImage(OwnedRecord, Base):
     __tablename__ = "campaign_images"
     __table_args__ = (
         CheckConstraint("file_size_bytes > 0", name="ck_campaign_images_positive_size"),
@@ -146,7 +197,7 @@ class CampaignImage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
-class SocialPost(Base):
+class SocialPost(OwnedRecord, Base):
     __tablename__ = "social_posts"
     __table_args__ = (
         CheckConstraint(
@@ -169,7 +220,7 @@ class SocialPost(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
-class SocialPostImage(Base):
+class SocialPostImage(OwnedRecord, Base):
     __tablename__ = "social_post_images"
     __table_args__ = (
         CheckConstraint("file_size_bytes > 0", name="ck_social_post_images_positive_size"),
@@ -197,7 +248,7 @@ class SocialPostImage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
-class FollowUp(Base):
+class FollowUp(OwnedRecord, Base):
     __tablename__ = "follow_ups"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -205,6 +256,7 @@ class FollowUp(Base):
     customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id"), nullable=True)
     due_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     status: Mapped[str] = mapped_column(String(40), nullable=False, default="pending")
+    priority: Mapped[str] = mapped_column(String(20), nullable=False, default="normal")
     channel: Mapped[str] = mapped_column(String(40), nullable=False, default="email")
     message: Mapped[str | None] = mapped_column(Text)
     ai_generated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -218,7 +270,7 @@ class FollowUp(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
-class Conversation(Base):
+class Conversation(OwnedRecord, Base):
     __tablename__ = "conversations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -266,7 +318,7 @@ class AuthSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
 
-class BusinessSetting(Base):
+class BusinessSetting(OwnedRecord, Base):
     __tablename__ = "business_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -277,13 +329,14 @@ class BusinessSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
-class BusinessDataset(Base):
+class BusinessDataset(OwnedRecord, Base):
     __tablename__ = "business_datasets"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow, onupdate=utcnow)
 
@@ -294,7 +347,7 @@ class BusinessDataset(Base):
     )
 
 
-class DatasetVersion(Base):
+class DatasetVersion(OwnedRecord, Base):
     __tablename__ = "dataset_versions"
     __table_args__ = (
         UniqueConstraint(
@@ -340,7 +393,7 @@ class DatasetVersion(Base):
     )
 
 
-class ImportBatch(Base):
+class ImportBatch(OwnedRecord, Base):
     __tablename__ = "import_batches"
     __table_args__ = (
         CheckConstraint(
@@ -385,7 +438,7 @@ class ImportBatch(Base):
     )
 
 
-class UploadedFile(Base):
+class UploadedFile(OwnedRecord, Base):
     __tablename__ = "uploaded_files"
     __table_args__ = (
         UniqueConstraint(
@@ -429,7 +482,7 @@ class UploadedFile(Base):
     )
 
 
-class SourceRow(Base):
+class SourceRow(OwnedRecord, Base):
     __tablename__ = "source_rows"
     __table_args__ = (
         UniqueConstraint(
@@ -487,7 +540,7 @@ class SourceRow(Base):
     )
 
 
-class DatasetAuditRecord(Base):
+class DatasetAuditRecord(OwnedRecord, Base):
     __tablename__ = "dataset_audit_records"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -506,7 +559,7 @@ class DatasetAuditRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
 
-class MLWorkflow(Base):
+class MLWorkflow(OwnedRecord, Base):
     __tablename__ = "ml_workflows"
     __table_args__ = (
         UniqueConstraint(

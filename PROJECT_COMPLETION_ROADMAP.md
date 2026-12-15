@@ -2,10 +2,64 @@
 
 **Last updated:** 2026-12-15  
 **Project root:** `D:\Projects\BizzGrowthAI`  
-**Current phase/step:** Phase 15 final acceptance complete with documented environment/provider limitations
-**Next action:** Comprehensive project review; no further development phase is pending.
+**Current phase/step:** Demo workspace restored and live workflows exercised; backend/Assistant synchronization remains blocked
+**Next action:** Resume only when the running backend's owning terminal/process context is available. The workspace shell cannot resolve the port 8000 listener and its health request times out; do not start a duplicate service.
 
 This document is the persistent project handoff. Every coding agent must read it before changing the project and update the handoff section after each implementation step. Treat test outcomes described as historical as historical; rerun checks before claiming a fresh pass.
+
+### Live demo workspace verification — 2026-12-15
+
+- **Dataset selection root cause:** The populated `Demo Business Dataset` (dataset/version 13, ready) was inactive while `Imported Dataset` (dataset/version 5) was active. Activated the existing demo version through the app's activation endpoint; the imported dataset and its records were preserved and are now inactive.
+- **Live dashboard after activation:** Revenue `$40,509.00`; leads `15,045` initially and `15,046` after creating one synthetic lead; customers `8,420`; conversion `40.01%`; active campaigns `7` initially and `8` after activation of a generated campaign; pending follow-ups `131`. The dashboard charts and DEMO DATA badge loaded.
+- **Lead workflow:** Created and edited `Demo QA Lead 20261215`; the updated record remained visible and the lead total increased by exactly one.
+- **Follow-up workflow:** Created a reminder linked to the synthetic lead and marked it completed. The dashboard returned to 131 pending follow-ups.
+- **Campaign workflow:** Generated and activated `Demo QA Campaign 20261215`. It was saved as a draft before activation; no external publishing occurred.
+- **Social Planner:** Generated and saved Instagram and Facebook drafts. Both remained visible after a page refresh; neither was published.
+- **Customers/Data:** The Customers screen showed the active dataset's 8,420 customers and segment counts. Updated customer-scope labels to refer to the active dataset rather than "non-demo" records. The Data screen showed `Demo Business Dataset · Active`; a read-only detail check confirmed the prior imported dataset still exists and is inactive.
+- **Assistant blocker:** The live business-data Assistant still returned the obsolete response, “Only imported, non-demo records are searchable,” after the demo dataset was activated. The workspace source already includes the demo-context fix, and focused regression tests pass. The live `/api/datasets` list also omits `is_demo`, unlike the current route source, confirming the backend serving the browser is stale.
+- **Backend synchronization blocker:** The app API responds from the authenticated browser, but the workspace shell's health request to port 8000 times out and its reported listener PID cannot be resolved to a local process. No process was stopped and no duplicate backend was started. Live Assistant/data-query behavior remains unverified against the latest source.
+- **Focused checks:** Three demo analytics/Assistant/Groq-context tests passed; one empty-customer recommendation test passed; two focused frontend customer-label tests passed. One Starlette/httpx deprecation warning remains.
+- **Scope/safety:** No import was run, no dataset or business records were deleted, the existing imported dataset was preserved, and all generated social content remained drafts.
+
+### Security remediation progress — 2026-12-15
+
+- **Audit evidence:** No separate final security-audit report was present in the workspace. The roadmap records unauthenticated business APIs and incomplete per-user ownership as unresolved release limitations.
+- **Phase 1, Task 1 — API authentication gate:** Shared authentication dependencies protect business, data, analytics, AI, image, ML, and seed-status routes. Health and account registration/login/session endpoints remain public by design.
+- **Phase 1, Task 2 — ownership isolation:** Added nullable `owner_id` foreign keys and indexes to 17 business, dataset, import, image, and ML tables. New records inherit the authenticated owner. ORM SELECT/UPDATE/DELETE operations are scoped to that user. Queries for rows with `owner_id IS NULL` remain inaccessible to authenticated users.
+- **Legacy-data blocker:** Existing rows have no verified user/account mapping. The migration preserves them with `owner_id=NULL`; automatically assigning them to the first/new user would risk disclosure. A trusted ownership mapping or explicit legacy-claim policy is required before any backfill.
+- **Regression coverage:** Tests verify missing/invalid-session rejection; cross-user read/update/delete isolation for leads and core resources; campaign/social image-parent access; dataset, import, and ML isolation; and legacy-row preservation.
+- **Migration coverage:** An existing-schema simulation verifies owner columns/indexes are added without changing a legacy row or assigning guessed ownership.
+- **Phase 1, Task 4 — session/cookie security:** Session lookup accepts the HttpOnly cookie only; auth JSON no longer returns the raw session token. Cookies are host-only, HttpOnly, SameSite=Lax, path `/`, and expire after the same 24-hour lifetime as server sessions. The `Secure` flag defaults on outside development/test, explicit invalid values fail configuration, and auth responses are non-cacheable. Deployment assumptions and the development-only HTTP override are documented.
+- **Backend validation:** `python -m pytest tests/test_auth.py tests/test_api.py tests/test_analytics.py tests/test_analytics_api.py tests/test_customer_recommendations.py tests/test_phase11_tasks.py -q` — **67 passed**.
+- **Phase 1, Task 3 — frontend authentication initialization:** Removed the hardcoded authenticated state. The app now verifies `/auth/me`, gates protected screens/API loads until verification succeeds, displays the authenticated user's identity, confirms login with `/auth/me`, handles expired sessions, and reports initialization errors with retry. Shared API, binary image, and import requests transmit cookies. The development API default uses `localhost` so the frontend/backend default origins are same-site.
+- **Phase 1, Task 4 — frontend session/API integration:** Initial session verification performs state updates only after the asynchronous `/auth/me` response; retries and expired sessions preserve the loading/unauthenticated/error UX. Shared and binary/import API requests use credentials.
+- **Frontend validation:** `npm run test -- src/app/page.test.tsx` — **59 passed**; `npm run lint` — passed; `npx tsc --noEmit` — passed.
+- **Phase 1, Task 5 — sensitive provider/ML operations:** Added regression coverage showing anonymous Groq generation (campaign, assistant, follow-up, customer recommendations), Cloudflare image generation, and ML training requests are rejected before provider/workflow functions execute. Request models already bound and validate generation inputs; existing provider and input-validation behavior remains in place.
+- **Task 5 validation:** Focused backend security/API suite — **68 passed**; anonymous provider-call spy was never invoked.
+- **Phase 2, Task 6 — seed/public endpoint protection:** Removed the HTTP seed mutation route because no administrator role exists; startup seeding remains internal. Seed status now requires authentication and ORM ownership scoping restricts counts to the signed-in user's records. Health and auth lifecycle endpoints remain intentionally public.
+- **Task 6 validation:** `python -m pytest tests/test_auth.py tests/test_api.py -q` — **16 passed**, including anonymous rejection, disabled seed mutation, and two-owner/unassigned count isolation.
+- **Phase 2, Task 7 — core business ownership:** Regression coverage now verifies cross-user list/read/update/delete denial for Leads, Customers, Products, Campaigns, Follow-ups, Social Posts, Conversations, and Settings. Image child lookups are also denied when their parent belongs to another user.
+- **Task 7 validation:** `python -m pytest tests/test_auth.py::test_cross_user_crud_isolation_for_business_resource_families -q` — **1 passed** across the resource families.
+- **Phase 2, Task 8 — dataset/import/EDA/ML isolation:** Dataset, import batch, source row, audit, and workflow records use owner scoping. ML model state is now separated by authenticated owner and dataset version instead of sharing the process-wide model with protected requests. Active/explicit dataset versions are resolved within owner scope; training and scoring queries are constrained to the selected version, and foreign-owner version requests return not-found.
+- **Task 8 validation:** `python -m pytest tests/test_auth.py tests/test_api.py tests/test_analytics.py tests/test_analytics_api.py tests/test_customer_recommendations.py tests/test_phase11_tasks.py tests/test_lead_scoring.py -q` — **73 passed**, including owner-specific ML readiness, cross-owner dataset training denial, and distinct owner/version model states.
+- **Phase 2, Task 9 — follow-ups/campaigns/images:** Cross-user CRUD tests cover follow-ups and campaigns; campaign content regeneration, image generation, preview/download, regeneration, deletion, and Social Planner image actions are denied for another user's parent resource. Provider spies confirm foreign-owner generation does not invoke Groq/Cloudflare functions.
+- **Task 9 validation:** `python -m pytest tests/test_auth.py::test_campaign_and_social_images_are_private_for_preview_and_mutation -q` — **1 passed** for all campaign/social image and campaign regeneration access attempts.
+- **Phase 2, Task 10 — social posts:** Social-post list/read/update/delete is owner-scoped. Cross-user attempts to generate, preview, select, or delete attached images are denied; Cloudflare image generation is not invoked for another user's post.
+- **Task 10 validation:** `python -m pytest tests/test_auth.py::test_cross_user_crud_isolation_for_business_resource_families tests/test_auth.py::test_campaign_and_social_images_are_private_for_preview_and_mutation -q` — **2 passed**.
+- **Phase 2, Task 11 — AI assistant/Groq:** Assistant thread listing, history, regeneration, and continuation requests are scoped to the owner. A foreign-owner thread ID returns 404 before Groq is invoked. Anonymous Groq generation is also covered by Task 5; Groq remains the configured text provider.
+- **Task 11 validation:** `python -m pytest tests/test_auth.py::test_assistant_thread_history_and_generation_are_owner_scoped -q` — **1 passed**; provider spy was not invoked.
+- **Phase 2, Task 12 — analytics isolation:** All dashboard/domain aggregates run against authenticated ORM-scoped data; customer recommendation context is generated only from the caller's records. An unassigned legacy record and another owner's business records do not affect counts or provider context.
+- **Task 12 validation:** `python -m pytest tests/test_auth.py::test_analytics_and_recommendation_context_only_use_the_authenticated_owner -q` — **1 passed**.
+- **Phase 2, Task 13 — dataset integrity/duplicate isolation:** Duplicate checks already use owner-scoped ORM queries; regression confirms another user's matching lead is not reported as a duplicate. Import idempotency keys are hashed with the owner identity in the existing unique column while API retry semantics remain unchanged and legacy same-owner raw keys remain accepted. Import previews no longer displace the active dataset; confirmation switches to the completed dataset, and activation/restore select the correct ready version.
+- **Task 13 validation:** `python -m pytest tests/test_auth.py tests/test_phase11_tasks.py -q` — **38 passed**, including cross-user duplicate/idempotency and preview/confirm/archive/restore active-state checks.
+- **Phase 2, Task 14 — import/file security:** Import request bodies are size-limited during streaming. XLSX parsing rejects multiple sheets rather than silently dropping data; it also rejects entity declarations, encrypted/unsupported compression, duplicate ZIP entries, unsafe paths, formulas, macros, external links, and oversized packages. Original upload bytes are not retained, and import metadata/source rows remain owner-scoped.
+- **Task 14 validation:** `python -m pytest tests/test_phase11_tasks.py tests/test_auth.py::test_import_duplicate_detection_and_idempotency_are_owner_scoped tests/test_auth.py::test_dataset_import_and_ml_records_are_scoped_to_the_owner -q` — **25 passed**, including the 10 MB streaming limit, XLSX protections, owner-private imports, and dataset access.
+- **Phase 2, Task 15 — security/migration regression matrix:** Coverage includes anonymous/invalid sessions, cross-user reads/updates/deletes, owner assignment, cookie lifecycle and deployment policy, provider call prevention, assistant history, analytics context, imported dataset/ML isolation, idempotency, and schema migration preservation of legacy user/business rows.
+- **Task 15 validation:** `python -m pytest tests/test_auth.py tests/test_phase11_tasks.py tests/test_import_metadata.py -q` — **45 passed**.
+- **Phase 2, Task 16 — frontend session/API integration:** Audited all frontend fetch paths: shared API requests, binary image requests, import preview/confirmation, login, and `/auth/me` include cookies. Protected screens and data loading remain gated on backend session verification; 401 responses clear the authenticated UI. Login is confirmed by rechecking `/auth/me`.
+- **Task 16 validation:** `npm run test -- src/app/page.test.tsx` — **59 passed**; `npm run lint` — passed; `npx tsc --noEmit` — passed.
+- **Phase 3 — final verification:** `backend\.venv\Scripts\python.exe -m pytest -q` — **302 passed**, with 2 Starlette/FastAPI deprecation warnings. Full frontend `npm run test` — **59 passed**. `npm run lint` — passed. `npx tsc --noEmit` — passed. `npm run build` — passed; Next emitted the existing parent-lockfile warning and Node 24 worker-thread risk warning. The full backend run includes `test_owner_migration_preserves_legacy_rows_without_guessing_ownership`.
+- **Final status:** All enumerated Critical and High tasks (Phase 1 Tasks 1–5 and Phase 2 Tasks 6–16) are implemented and verified. Critical/High regression, migration, ownership, authentication, and provider-prevention checks passed. Legacy ownership backfill remains blocked for lack of a trusted ownership mapping; no rows were assigned speculatively. Medium/Low findings were not started. No live Groq call or real-browser security verification is claimed.
 
 ## 1. Project overview
 
@@ -19,11 +73,11 @@ Additional development budget is ₹0. No paid subscriptions, APIs, service upgr
 
 - Next.js App Router application under `frontend/src/app/`; application sections are composed in the large client-side `frontend/src/app/page.tsx`, with global responsive styling in `frontend/src/app/globals.css`.
 - Navigation is state-driven, with desktop sidebar and mobile bottom navigation. Current sections include Today, Leads, Follow-ups, Customers, Campaigns, Social Planner, Assistant, and Data.
-- The frontend calls the backend using a shared `apiRequest` helper and `NEXT_PUBLIC_API_BASE_URL` (defaults to `http://127.0.0.1:8000/api`).
+- The frontend calls the backend using a shared `apiRequest` helper and `NEXT_PUBLIC_API_BASE_URL` (defaults to `http://localhost:8000/api`); session-bearing requests include credentials.
 - UI tests use Vitest, React Testing Library, and JSDOM (`frontend/vitest.config.mts`). ESLint uses Next core-web-vitals and TypeScript rules.
 - The dashboard (`TodayScreen`) contains hardcoded summary figures, chart values, source percentages, and priority names. The Customers screen also has hardcoded customers, segments, values, sentiment, and recommendations. These are demo data, not business analytics.
 - The Data screen's CSV picker only displays a “Demo CSV selected for review” toast. There is no upload/parse/preview/import workflow in the inspected frontend.
-- The Login screen is a local simulated form: it has prefilled demo values and toggles an in-memory boolean. It sends no credentials and is not authentication.
+- The frontend initializes by checking the backend session, gates protected UI and data loads, sends credentials on API requests, and handles expired sessions. Login is confirmed against the backend.
 
 ### Backend
 
@@ -43,9 +97,9 @@ Additional development budget is ₹0. No paid subscriptions, APIs, service upgr
 
 ### Authentication and ownership
 
-- There are no backend authentication, registration, token, session, or ownership checks in the inspected API. CRUD resources are currently globally accessible.
-- The frontend login is not connected to the backend. Do not describe the app as authenticated or tenant-isolated.
-- Authentication is deferred until after data-driven features and final UI readability work.
+- Protected business, analytics, AI, image, and ML routers require a valid session. Health and account login/registration/session routes remain public by design; the HTTP seed mutation route has been removed and authenticated seed status is owner-scoped.
+- Authenticated user identity scopes ORM reads, updates, deletes, and new record ownership across 17 models. Legacy records without verified ownership remain inaccessible rather than being assigned speculatively.
+- The browser uses a host-only HttpOnly session cookie; raw session tokens are not returned in JSON. The `Secure` attribute defaults on outside development/test and may be explicitly disabled only for local HTTP development.
 
 ## 3. Current status and evidence classification
 
@@ -63,7 +117,7 @@ Status from code inspection is distinct from historical test results. No broad t
 | Phase 8.7 | Not started. | Exact next step. |
 | Phases 9–12 | Not implemented. | Roadmap below. |
 | Final UI readability phase | Not started. | Must follow Phases 8–12 and precede authentication. |
-| Authentication | Not implemented; current login is a mock. | Must be the final development phase. |
+| Authentication and ownership | Implemented for protected API routers and frontend session initialization; seed mutation is unavailable over HTTP and seed status is authenticated and owner-scoped. | Focused backend and frontend security checks are recorded above; full-suite verification remains pending. |
 | Final acceptance | Not started. | Run after authentication and security work. |
 
 ### Known issues and limitations
@@ -75,7 +129,7 @@ Status from code inspection is distinct from historical test results. No broad t
 5. Customer records have a `lifetime_value` field but no source transaction/activity history to substantiate it.
 6. There is no central dataset, active dataset/version selection, import lineage, duplicate policy, or cross-module data-access layer.
 7. Lead scoring uses a process-local trained pipeline and global records; model persistence and per-dataset/user isolation are absent.
-8. No authentication or authorization exists. Resource and image APIs are not tenant-scoped.
+8. Legacy records have no trusted account mapping and remain unassigned/inaccessible. Seed status is authenticated and owner-scoped; the HTTP seed mutation route is removed. Remaining High authorization checks are pending.
 9. Local image paths may be ephemeral in production. No deployment/persistent-volume configuration was found.
 10. Existing schema evolution is `create_all()` plus manual SQLite-style alterations; migration strategy and deployment compatibility need a decision.
 11. The UI uses native `date` and `datetime-local` inputs. A dark-theme filter now targets only their WebKit calendar picker indicators; a desktop Chromium visual check confirmed the indicator is visible while the input colors remain theme-controlled. Cross-browser/platform verification remains pending.
@@ -159,7 +213,7 @@ Use the smallest relevant test selectors for individual steps; run complete suit
 - Budget is ₹0; no paid services or fallback providers.
 - Social Planner is an internal planner. It does not publish or schedule posts to external social networks.
 - Dataset-grounded answers must distinguish observed/calculated facts from predictions and report missing inputs instead of inventing facts.
-- Authentication is deferred until all feature/data phases and final UI readability are complete.
+- The earlier product roadmap deferred authentication until later; this was superseded by the user's Critical/High security remediation requirement. Session cookies are the selected implementation.
 - Historical social poster variants are intentionally retained when selection changes; the user may delete variants individually.
 
 ### Decisions still pending
@@ -172,7 +226,7 @@ Use the smallest relevant test selectors for individual steps; run complete suit
 6. Whether business data is held in normalized domain tables, versioned dataset tables, or both, and how source-row lineage is exposed.
 7. Database migration tool and supported production database.
 8. Deployment target, persistent database/storage requirements, backups, restore procedures, and free-tier limits.
-9. Authentication method (server-side sessions vs tokens), credential recovery policy, session lifetime, and account lifecycle.
+9. Credential recovery policy and account lifecycle. Session cookies and a 24-hour server-side session lifetime are implemented; production must use HTTPS and an appropriate same-site frontend/API deployment.
 10. Whether poster replacement should preserve prior variants or automatically delete the previously selected file. Do not change current behavior without approval.
 
 ## 7. Remaining implementation roadmap
@@ -1013,14 +1067,14 @@ The existing Data screen is only a CSV file picker/toast and lead-model controls
 1. **Supported formats**
    - CSV and XLSX only.
    - CSV: one header row and one rectangular table per file.
-   - XLSX: process approved worksheets; reject encrypted, password-protected, or non-readable workbooks.
+   - XLSX: current import implementation accepts only single-worksheet workbooks and rejects encrypted, password-protected, or non-readable workbooks.
    - Unsupported extensions, misleading MIME types, embedded executables, macros, and archive/binary mismatches are rejected.
 
 2. **File and row limits**
    - Maximum file size: 10 MB per file.
    - Maximum: 10,000 data rows per sheet.
    - Header-only CSV/XLSX sheets are allowed for preview but produce no imported records.
-   - A workbook may contain multiple worksheets, but every worksheet must be previewed and explicitly selected; no silent multi-sheet merge.
+   - Multiple worksheets are currently rejected until the API supports explicit worksheet selection; no sheet is silently ignored or merged.
    - Oversized files, extra-sheet limits not yet approved, or truncated data are rejected or marked unprocessable rather than partially imported.
 
 3. **Encoding and malformed data**
@@ -1435,7 +1489,7 @@ The existing Data screen is only a CSV file picker/toast and lead-model controls
 
 **XLSX implementation boundary**
 
-- Implemented dependency-free XLSX package parsing for the first approved worksheet.
+- Implemented dependency-free XLSX package parsing for single-worksheet workbooks; multi-worksheet files are rejected pending explicit sheet selection.
 - Formula values are not recalculated.
 - Workbook ZIP/XML size, worksheet count, data row, column, and cell limits are enforced.
 - XLSX password protection, macros, external links, unsafe package paths, and malformed OOXML are rejected where detected.
@@ -2842,3 +2896,80 @@ All endpoints are GET-only. Revenue, gross sales, net sales, refunds, units sold
 - **Decisions still pending / approval needed:**
 - **Exact next step:**
 - **Ready-to-use prompt for the next coding agent:**
+
+### Demo dataset implementation — 2026-12-15
+
+**Status:** Implemented with focused automated verification. The live application was unavailable for end-to-end UI verification in this session.
+
+- Seeded Dataset 1 per user from `test-data/business-dataset-1.csv` as an idempotent demo `BusinessDataset` and ready `DatasetVersion`.
+- The seed creates exactly 85 linked business records: 25 leads, 20 customers, 20 transactions, 5 campaigns, and 15 follow-ups. Transactions reference seeded customers; each follow-up references exactly one seeded lead or customer; campaign audience IDs reference the seeded dataset. Source rows retain record provenance.
+- Demo seeding preserves a user's existing active uploaded dataset and refuses to seed duplicate lead/customer contacts. New users receive demo data during registration; existing users are seeded at startup. Demo datasets remain selectable after an upload.
+- Dataset-version context is used by analytics, business-data Assistant retrieval, campaign generation, social-content generation, and frontend Customers, Campaigns, Follow-ups, Social Planner, and Assistant requests. Frontend sections remount on dataset changes to clear stale state.
+- The Assistant's factual responses use persisted records; Groq remains the text provider for generated social/campaign content. Provider-context tests use mocks; no live Groq call was made.
+- Fixed the legacy transaction-table migration: existing databases now receive nullable dataset/source lineage columns and a non-null `is_demo` column with a false default, preserving existing transaction rows.
+- Existing upload/ownership behavior was not reset or bypassed. No file-import retry, external communication, or database deletion was performed.
+
+**Focused verification**
+
+- `backend\.venv\Scripts\python.exe -m pytest tests\test_demo_dataset.py tests\test_assistant.py -q --tb=short --maxfail=1` — **79 passed**, 1 existing Starlette/httpx deprecation warning.
+- Backend tests verify idempotent 85-record seeding, existing-upload preservation, duplicate-contact refusal, transaction migration preservation, record relationships, API counts, lead stage/source distributions, campaign/follow-up metrics, revenue/refund/net totals against persisted transactions, follow-up creation for leads and customers, lead status/create updates, Assistant answers from stored customer/lead/transaction/campaign data, and mocked Groq context.
+- An additional in-memory SQLite seed/analytics run committed the 85 records and calculated: leads **25** (5 each in new/contacted/interested/converted/lost; 5 each from LinkedIn/Partner/Referral/Trade Show/Website); customer **20** (4 each in At Risk/Core/Growth/Loyal/New; sentiment 7 Negative, 7 Neutral, 6 Positive); conversions **5/10 = 50%**; transactions **20**, of which 18 completed/refunded, gross **$8,200**, refunds **$1,691**, net **$6,509**; campaigns **5** (2 active, 1 completed, 1 paused, 1 scheduled; planned budget **$6,000**); follow-ups **15** (6 pending, 4 overdue, 3 completed, 2 cancelled). Lead stages/sources, customer segment/sentiment, and the five prioritized follow-ups were compared directly to persisted rows.
+- `frontend` `npm run test -- src/app/page.test.tsx` — **63 passed**.
+- `frontend` `npm run lint` — **passed**.
+- `frontend` `npx tsc --noEmit` — **passed**.
+- Live service probe did not establish an available app: `http://localhost:8000/health` returned 404 and `/api/health` timed out. No browser/UI or live-provider results are claimed.
+
+**Files changed for this objective**
+
+- Backend: `app/database/seed.py`, `app/database/connection.py`, `app/models/entities.py`, `app/main.py`, `app/api/routes/auth.py`, `app/api/routes/datasets.py`, `app/api/routes/assistant.py`, `app/api/routes/campaigns.py`, `app/schemas/entities.py`, `app/services/dataset_context.py`, `app/services/groq.py`, and `tests/test_demo_dataset.py`.
+- Frontend: `src/app/page.tsx` and `src/app/page.test.tsx`.
+- Handoff: `PROJECT_COMPLETION_ROADMAP.md`.
+
+**Remaining limitation:** The seeded data and dashboard/Assistant behavior are verified through the focused TestClient suite, but the actual running UI could not be reconciled in this session because the backend endpoint was unavailable. No claim is made that live dashboard screens or a live Groq response were manually verified.
+
+### Demo data dashboard — 2026-12-15
+
+**Status:** Implemented and focused automated checks passed. No live service was restarted.
+
+- Expanded the existing per-owner demo dataset in place, preserving its dataset version and all uploaded datasets. The one-time audit marker makes volume seeding idempotent and ensures later user changes are not reset at startup.
+- The persisted demo version now contains **15,045 leads, 8,420 customers, 54 transactions, 7 active campaigns, and 140 follow-ups**, including **131 pending**. Relationships stay within the same owner/version: transactions point to demo customers; follow-ups point to demo leads/customers; campaigns retain linked audience IDs.
+- Generated 15,020 synthetic leads, 8,400 synthetic customers, 34 completed USD transactions, two active campaigns, and 125 future-due pending follow-ups. Existing campaign records are activated once during the initial dashboard expansion. All additions are real database records, not dashboard-only constants.
+- Calculated all-time dashboard values from persisted rows: leads **15,045**, customers **8,420**, conversion **40.01%**, net revenue **$40,509**, active campaigns **7**, pending follow-ups **131**. The latest-30-day lead count remains displayed as supporting text.
+- Dashboard KPI cards now use the all-time active dataset for totals/revenue/conversion and status-filtered all-time queries for active campaigns and pending/overdue follow-ups. Empty metrics display zero values instead of “Insufficient data”; thousands separators are applied.
+- Dashboard and application headings identify the workspace as **DEMO DATA**, including the mobile header.
+- Campaign history now supports Activate/Pause and Delete using the existing authenticated campaign APIs. Status/deletion changes update persisted analytics; generated campaigns remain drafts until explicitly activated.
+- Added authenticated `/transactions` list/create/update support with selected-version scoping and same-version customer validation. Completed and refunded records update revenue analytics.
+- Assistant dataset context now includes generated records without requiring import source-row links, uses actual category counts, and returns bounded record matches for factual lead/customer questions.
+
+**Focused verification**
+
+- `backend\.venv\Scripts\python.exe -m pytest tests\test_demo_dataset.py -q --tb=short` — **8 passed**, 1 existing Starlette/httpx deprecation warning. Covers target counts, revenue and conversion calculations, Assistant retrieval for generated contacts, persisted lead/customer/transaction/follow-up/campaign changes, repeated-seed idempotency, and existing dataset preservation.
+- `frontend` `npm run test -- src/app/page.test.tsx -t "Today analytics dashboard|Campaign status and deletion"` — **10 passed, 55 skipped**. Covers visible KPI values, all-time dataset requests, and campaign activation/pause/deletion UI actions.
+- `frontend` ESLint for `src/app/page.tsx` and `src/app/page.test.tsx` — **passed**.
+- `frontend` `npx tsc --noEmit` — **passed**.
+
+**Files changed for this objective**
+
+- Backend: `app/database/seed.py`, `app/services/dataset_context.py`, `app/api/routes/transactions.py`, `app/main.py`, `app/schemas/entities.py`, and `tests/test_demo_dataset.py`.
+- Frontend: `src/app/page.tsx`, `src/app/page.test.tsx`, and `src/app/globals.css`.
+- Handoff: `PROJECT_COMPLETION_ROADMAP.md`.
+
+**Implementation-time limitation:** The initial implementation was verified by automated tests only. This was superseded by the live UI verification below.
+
+### Live UI functional verification — 2026-12-15
+
+**Status:** Partial. Authenticated browser workflows were executed. Several application sections work, but the live workspace does not match the populated demo baseline and live business-data Assistant retrieval remains unresolved.
+
+- Dashboard initially displayed **$0.00 revenue** (no completed/refunded transactions), **1 lead**, **100 customers**, **0.00% conversion**, **0 active campaigns**, and **0 pending follow-ups**. This differs from the seeded target values above. The Data screen showed **Imported Dataset · Active**; no import was attempted.
+- Leads: created a synthetic lead and verified the dashboard count changed **1 → 2**; edited its name/source; deleted that synthetic lead and verified the count returned to **1**. A second synthetic lead was created and persisted, bringing the count to **2**.
+- Follow-ups: created a pending reminder for the second synthetic lead and verified the dashboard count changed **0 → 1**; completed it and verified the count returned to **0**. Deleting the first synthetic lead left its reminder linked to the reused lead ID in the live database. The test-only reminder was removed through the UI.
+- Campaigns: Groq campaign generation saved a review-required draft. Activating, pausing, and reactivating the synthetic campaign changed the dashboard count **0 → 1 → 0 → 1**. No campaign was published or sent.
+- Social Planner: generated captions for Instagram and Facebook, saved both as drafts, edited the Instagram draft, and verified the saved posts and edit remained after navigation/reload. No posts were published.
+- Assistant: regular Groq content generation succeeded and the conversation was saved. A business-data question about the synthetic lead returned the live backend's old “Only imported, non-demo records…” fallback instead of the record. The current source was corrected to include records scoped to the selected dataset version, and a focused regression passed; the live backend did not load that change. No local listener for port 8000 was visible to the shell, so restarting it was not safe.
+- Customers: the page exposed segment, stored lifetime-value, and sentiment summaries, but no customer list/details or customer-create workflow. No customer was created.
+- Transactions: no transaction section or creation workflow was exposed; dashboard revenue remained $0.00. Campaigns, Data, Today, Leads, Follow-ups, Customers, Social Planner, and Assistant were visited.
+- A second live issue was fixed in source: lead deletion now removes linked follow-ups within the same owner/dataset version. The focused regression reproduced and then passed. This fix is also not confirmed in the running server.
+
+**Focused verification after the fixes:** Five targeted backend tests covering demo-tagged Assistant context, lead deletion/reminder integrity, seeded Assistant and analytics, campaign/social context, and selected-version context — **5 passed**, with one existing Starlette/httpx deprecation warning. `git diff --check` passed for the changed files.
+
+**Remaining unverified:** The live Assistant data lookup after backend reload; the expected large seeded dashboard totals and revenue; customer creation/details; transaction analytics beyond the live zero-value state. The live browser session did not show an import/upload attempt or any external communication.

@@ -1,7 +1,8 @@
 import json
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any, Literal
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, field_validator
 from app.core.config import MAX_CONVERSATION_CONTENT_LENGTH
 
 
@@ -82,6 +83,43 @@ class Customer(CustomerBase):
     updated_at: datetime
 
 
+TransactionStatus = Literal["completed", "pending", "refunded", "cancelled"]
+
+
+class TransactionCreate(ORMModel):
+    reference: str = Field(min_length=1, max_length=100)
+    customer_id: int = Field(ge=1)
+    amount: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    currency: str = Field(default="USD", min_length=3, max_length=3, pattern="^[A-Z]{3}$")
+    status: TransactionStatus = "completed"
+    occurred_at: datetime
+    description: str | None = Field(default=None, max_length=255)
+    dataset_version_id: int | None = Field(default=None, ge=1)
+
+
+class TransactionUpdate(ORMModel):
+    customer_id: int | None = Field(default=None, ge=1)
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    currency: str | None = Field(default=None, min_length=3, max_length=3, pattern="^[A-Z]{3}$")
+    status: TransactionStatus | None = None
+    occurred_at: datetime | None = None
+    description: str | None = Field(default=None, max_length=255)
+
+
+class Transaction(ORMModel):
+    id: int
+    reference: str
+    customer_id: int
+    amount: Decimal
+    currency: str
+    status: TransactionStatus
+    occurred_at: datetime
+    description: str | None
+    is_demo: bool
+    dataset_version_id: int | None
+    created_at: datetime
+
+
 class ProductBase(ORMModel):
     name: str = Field(min_length=1, max_length=160)
     category: str = Field(min_length=1, max_length=80)
@@ -152,6 +190,18 @@ class Campaign(CampaignBase):
         if not isinstance(value, dict):
             raise ValueError("Campaign generation metadata must be a JSON object")
         return value
+
+    @computed_field
+    @property
+    def performance_metrics(self) -> dict[str, int] | None:
+        metrics = (self.generation_metadata or {}).get("performance_metrics")
+        if (
+            isinstance(metrics, dict)
+            and set(metrics) == {"reach", "clicks", "conversions"}
+            and all(type(value) is int and value >= 0 for value in metrics.values())
+        ):
+            return metrics
+        return None
 
 
 SocialPostStatus = Literal["draft", "planned"]
@@ -258,6 +308,7 @@ class FollowUpBase(ORMModel):
     customer_id: int | None = None
     due_at: datetime
     status: Literal["pending", "completed", "overdue", "cancelled"] = "pending"
+    priority: Literal["low", "normal", "high", "urgent"] = "normal"
     channel: Literal["email", "whatsapp", "phone", "in_person"] = "email"
     message: str | None = Field(default=None, max_length=5000)
     is_demo: bool = False
@@ -279,6 +330,7 @@ class FollowUpUpdate(ORMModel):
     customer_id: int | None = None
     due_at: datetime | None = None
     status: Literal["pending", "completed", "overdue", "cancelled"] | None = None
+    priority: Literal["low", "normal", "high", "urgent"] | None = None
     channel: Literal["email", "whatsapp", "phone", "in_person"] | None = None
     message: str | None = Field(default=None, max_length=5000)
     is_demo: bool | None = None
