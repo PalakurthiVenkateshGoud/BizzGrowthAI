@@ -1,0 +1,126 @@
+from datetime import datetime
+import time
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from sqlalchemy.orm import Session
+
+from app.database.connection import get_db
+from app.models import User
+from app.services.auth import (
+    create_session,
+    get_current_user,
+    hash_password,
+    normalize_email,
+    revoke_session,
+    verify_password,
+)
+
+router = APIRouter()
+_login_attempts: dict[str, list[float]] = {}
+
+
+class RegisterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+    display_name: str = Field(min_length=1, max_length=160)
+    password: str = Field(min_length=12, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AuthUserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: str
+    display_name: str
+    is_active: bool
+
+
+class AuthResponse(BaseModel):
+    user: AuthUserResponse
+    session_token: str
+
+
+def _check_login_rate_limit(email: str) -> None:
+    now = time.monotonic()
+    attempts = [timestamp for timestamp in _login_attempts.get(email, []) if now - timestamp < 300]
+    if len(attempts) >= 5:
+        raise HTTPException(status_code=429, detail="Too many login attempts. Try again later.")
+    attempts.append(now)
+    _login_attempts[email] = attempts
+
+
+@router.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
+def register(payload: RegisterRequest, response: Response, db: Session = Depends(get_db)) -> AuthResponse:
+    email = normalize_email(str(payload.email))
+    if db.query(User).filter(User.email == email).first() is not None:
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    try:
+        password_hash = hash_password(payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    user = User(
+        email=email,
+        display_name=payload.display_name.strip(),
+        password_hash=password_hash,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    token = create_session(db, user)
+    response.set_cookie(
+        "bizzgrowth_session",
+        token,
+        httponly=True,
+        samesite="lax",
+        secure=False,
+        max_age=24 * 60 * 60,
+    )
+    return AuthResponse(user=AuthUserResponse.model_validate(user), session_token=token)
+
+
+@router.post("/auth/login", response_model=AuthResponse)
+def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)) -> AuthResponse:
+    email = normalize_email(str(payload.email))
+    _check_login_rate_limit(email)
+    user = db.query(User).filter(User.email == email).first()
+    if user is None or not user.is_active or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token = create_session(db, user)
+    response.set_cookie(
+        "bizzgrowth_session",
+        token,
+        httponly=True,
+        samesite="lax",
+        secure=False,
+        max_age=24 * 60 * 60,
+    )
+    return AuthResponse(user=AuthUserResponse.model_validate(user), session_token=token)
+
+
+@router.get("/auth/me", response_model=AuthUserResponse)
+def me(user: User = Depends(get_current_user)) -> AuthUserResponse:
+    return AuthUserResponse.model_validate(user)
+
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(
+    response: Response,
+    request: Request,
+    x_session_token: str | None = Header(default=None, alias="X-Session-Token"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    token = x_session_token or request.cookies.get("bizzgrowth_session")
+    if token:
+        revoke_session(db, token)
+    response.delete_cookie("bizzgrowth_session")
