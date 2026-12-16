@@ -51,6 +51,7 @@ body {
 button, input, select { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: wait; opacity: .72; }
+select option { background-color: var(--card); color: var(--text); }
 
 h1, h2, h3, strong, .brand-copy {
   font-family: var(--font-heading), "Bricolage Grotesque", system-ui, sans-serif;
@@ -367,7 +368,7 @@ h1, h2, h3, strong, .brand-copy {
 .primary-button:hover { filter: brightness(.96); }
 
 .followup-first { padding-bottom: 8px; }
-.priority-list { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 10px; }
+.priority-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; }
 .priority-item { display: flex; align-items: center; gap: 9px; padding: 9px 12px 9px 0; border-right: 1px solid var(--border); }
 .priority-item:not(:first-child) { padding-left: 12px; }
 .priority-item:last-child { border-right: 0; }
@@ -375,10 +376,10 @@ h1, h2, h3, strong, .brand-copy {
 .priority-avatar.overdue { background: color-mix(in srgb, var(--error) 12%, var(--card)); color: var(--error); }
 .priority-avatar.today { background: color-mix(in srgb, var(--gold) 17%, var(--card)); color: #9a7100; }
 .priority-avatar.completed { background: color-mix(in srgb, var(--success) 12%, var(--card)); color: var(--success); }
-.priority-item div:nth-child(2) { min-width: 0; flex: 1; }
+.priority-item > div:nth-child(2) { min-width: 0; flex: 1; }
 .priority-item strong, .priority-item span { display: block; }
-.priority-item strong { font-size: 11px; }
-.priority-item span { margin-top: 3px; color: var(--muted); font-size: 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.priority-item strong { min-width: 0; overflow-wrap: anywhere; font-size: 11px; }
+.priority-item span { max-width: 100%; margin-top: 3px; color: var(--muted); font-size: 9px; line-height: 1.45; overflow-wrap: anywhere; }
 .priority-item .icon-button { width: 29px; height: 29px; border: 0; }
 
 .add-lead-form {
@@ -449,7 +450,7 @@ h1, h2, h3, strong, .brand-copy {
 .lead-avatar { width: 29px; height: 29px; display: grid; place-items: center; border-radius: 50%; background: var(--soft); color: var(--primary); font-size: 11px; font-weight: 800; }
 .lead-card > strong, .lead-card > span { display: block; }
 .lead-card > strong { font-size: 12px; }
-.lead-card > span { margin-top: 3px; color: var(--muted); font-size: 9px; }
+.lead-card > span { min-width: 0; margin-top: 3px; color: var(--muted); font-size: 9px; overflow-wrap: anywhere; }
 .lead-card-meta { display: flex; justify-content: space-between; align-items: center; margin-top: 9px; }
 .lead-card-meta small { color: var(--muted); font-size: 9px; }
 .lead-card-meta b { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; background: var(--soft); color: var(--primary); font-size: 9px; }
@@ -463,9 +464,9 @@ h1, h2, h3, strong, .brand-copy {
 .followup-row:first-child { border-top: 0; }
 .followup-copy { min-width: 0; flex: 1; }
 .followup-copy strong, .followup-copy span, .followup-copy small { display: block; }
-.followup-copy strong { font-size: 12px; }
-.followup-copy span { margin: 3px 0 5px; color: var(--muted); font-size: 10px; }
-.followup-copy small { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 9px; }
+.followup-copy strong { overflow-wrap: anywhere; font-size: 12px; }
+.followup-copy span { margin: 3px 0 5px; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.followup-copy small { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 9px; overflow-wrap: anywhere; }
 .followup-row.overdue { padding: 5px 0; }
 .complete-label { display: flex; align-items: center; gap: 5px; color: var(--success); font-size: 10px; }
 .empty-state { min-height: 150px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--muted); text-align: center; }
@@ -508,6 +509,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .segment-label { border-radius: 999px; padding: 5px 7px; background: var(--soft); color: var(--primary); font-size: 9px; }
 .sentiment { display: flex; align-items: center; gap: 4px; color: var(--success); }
 .import-error { color: var(--error); display: block; }
+.import-card select option { background-color: var(--card); color: var(--text); }
 .import-preview { margin-top: 12px; display: grid; gap: 8px; }
 .import-preview dl { display: flex; gap: 12px; margin: 0; }
 .import-preview dl div { display: grid; gap: 2px; }

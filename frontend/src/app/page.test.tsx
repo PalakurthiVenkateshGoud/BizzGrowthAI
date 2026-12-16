@@ -1490,7 +1490,7 @@ describe("Today analytics dashboard", () => {
         });
       }
       if (path === "/follow-ups" && method === "POST") return jsonResponse(createdFollowUp, 201);
-      if (path === "/follow-ups") return jsonResponse([createdFollowUp]);
+      if (path === "/follow-ups") return jsonResponse({ detail: "Follow-up list unavailable" }, 404);
       return jsonResponse({ detail: "Unexpected request" }, 404);
     }));
 
@@ -1517,6 +1517,8 @@ describe("Today analytics dashboard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save reminder" }));
 
     expect(await screen.findByText("Elena Brooks")).toBeInTheDocument();
+    expect(screen.getByText("1 reminders")).toBeInTheDocument();
+    expect(await screen.findByText("Follow-up list unavailable")).toBeInTheDocument();
     const customerRequest = requests.find((request) => request.path === "/customers");
     expect(customerRequest?.search.get("dataset_version_id")).toBe("11");
     const createRequest = requests.find((request) => request.path === "/follow-ups" && request.method === "POST");

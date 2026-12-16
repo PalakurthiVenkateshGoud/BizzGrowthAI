@@ -1455,15 +1455,31 @@ export function FollowUpsScreen({
     const datasetQuery = datasetVersionId === null
       ? ""
       : `?dataset_version_id=${datasetVersionId}`;
-    try {
-      setFollowUps(await apiRequest<ApiFollowUp[]>(`/follow-ups${datasetQuery}`));
-      setLoadError("");
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : "Could not load follow-ups");
-    } finally {
-      setLoading(false);
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        setFollowUps(await apiRequest<ApiFollowUp[]>(`/follow-ups${datasetQuery}`));
+        setLoadError("");
+        setLoading(false);
+        return;
+      } catch (error) {
+        lastError = error;
+        const retryable = error instanceof TypeError
+          || (error instanceof ApiRequestError && (error.status === 429 || error.status >= 500));
+        if (!retryable || attempt === 2) break;
+        await new Promise((resolve) => window.setTimeout(resolve, 300 * (attempt + 1)));
+      }
     }
+    setLoadError(lastError instanceof Error ? lastError.message : "Could not load follow-ups");
+    setLoading(false);
   }, [datasetVersionId]);
+
+  function keepFollowUpVisible(saved: ApiFollowUp) {
+    setFollowUps((current) => [
+      saved,
+      ...current.filter((record) => record.id !== saved.id),
+    ].sort((left, right) => Date.parse(left.due_at) - Date.parse(right.due_at)));
+  }
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -1539,16 +1555,18 @@ export function FollowUpsScreen({
         status: "pending",
       };
       if (editingId === null) {
-        await apiRequest<ApiFollowUp>("/follow-ups", {
+        const saved = await apiRequest<ApiFollowUp>("/follow-ups", {
           method: "POST",
           body: JSON.stringify(payload),
         });
+        keepFollowUpVisible(saved);
         showToast("Follow-up reminder saved");
       } else {
-        await apiRequest<ApiFollowUp>(`/follow-ups/${editingId}`, {
+        const saved = await apiRequest<ApiFollowUp>(`/follow-ups/${editingId}`, {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
+        keepFollowUpVisible(saved);
         showToast("Follow-up updated");
       }
       setEditingId(null);
