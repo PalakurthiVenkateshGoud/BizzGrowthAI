@@ -78,6 +78,10 @@ class Settings:
     groq_api_key: str = os.getenv("GROQ_API_KEY", "").strip()
     groq_model: str = os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
     groq_timeout_seconds: float = float(os.getenv("GROQ_TIMEOUT_SECONDS", "45"))
+    brevo_api_key: str = os.getenv("BREVO_API_KEY", "").strip()
+    email_from: str = os.getenv("EMAIL_FROM", "").strip()
+    email_from_name: str = os.getenv("EMAIL_FROM_NAME", "").strip()
+    otp_hash_secret: str = os.getenv("OTP_HASH_SECRET", "").strip()
     cloudflare_account_id: str = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
     cloudflare_api_token: str = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
     cloudflare_image_model: str = (

@@ -854,6 +854,10 @@ tbody tr:last-child td { border-bottom: 0; }
 .auth-visibility:focus-visible, .auth-switch button:focus-visible, .auth-retry:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .auth-field-error { color: var(--error); font-size: 10px; line-height: 1.4; }
 .auth-field-hint { color: var(--muted); font-size: 10px; }
+.auth-otp-wrap input { text-align: center; font-size: 20px; font-weight: 800; letter-spacing: .35em; }
+.auth-resend { min-height: 28px; justify-self: start; padding: 0; }
+.auth-resend:disabled { color: var(--muted); cursor: default; }
+.auth-back { min-height: 26px; justify-self: start; padding: 0; color: var(--muted); font-weight: 600; }
 .auth-form-error { display: flex; align-items: flex-start; gap: 8px; border: 1px solid color-mix(in srgb, var(--error) 35%, var(--border)); border-radius: 10px; padding: 11px 12px; background: color-mix(in srgb, var(--error) 6%, var(--card)); color: var(--error); font-size: 11px; line-height: 1.5; }
 .auth-form-error svg { flex: 0 0 auto; margin-top: 1px; }
 .auth-submit { min-height: 48px; display: inline-flex; gap: 10px; margin-top: 3px; border-radius: 10px; font-size: 13px; }

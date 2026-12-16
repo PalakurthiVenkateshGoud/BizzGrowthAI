@@ -59,6 +59,8 @@ def create_session(
     db: Session,
     user: User,
     lifetime_hours: int = SESSION_LIFETIME_HOURS,
+    *,
+    commit: bool = True,
 ) -> str:
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -67,7 +69,8 @@ def create_session(
         token_hash=token_hash,
         expires_at=datetime.utcnow() + timedelta(hours=lifetime_hours),
     ))
-    db.commit()
+    if commit:
+        db.commit()
     return token
 
 
