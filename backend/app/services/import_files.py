@@ -90,6 +90,8 @@ def parse_csv(content: bytes) -> tuple[list[str], list[tuple[int, dict[str, obje
         for source_row_number, values in enumerate(reader, start=2):
             if source_row_number - 1 > MAX_DATA_ROWS:
                 raise ImportFileError("CSV exceeds 10,000 data rows.")
+            if _row_is_blank(values):
+                continue
             if len(values) != len(headers):
                 raise ImportFileError(
                     f"CSV row {source_row_number} has a malformed column count."
@@ -110,6 +112,13 @@ def parse_csv(content: bytes) -> tuple[list[str], list[tuple[int, dict[str, obje
 
 
 _NS = {"main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+
+
+def _row_is_blank(values: list[object]) -> bool:
+    return all(
+        value is None or isinstance(value, str) and not value.strip()
+        for value in values
+    )
 
 
 def _xlsx_shared_strings(archive: zipfile.ZipFile) -> list[str]:
@@ -311,7 +320,8 @@ def _parse_xlsx_archive(archive: zipfile.ZipFile) -> tuple[str, list[str], list[
             if row_index - 1 > MAX_DATA_ROWS:
                 raise ImportFileError("XLSX exceeds 10,000 data rows.")
             row = {header: values[index] if index < len(values) else "" for index, header in enumerate(headers)}
-            rows.append((row_index, row))
+            if not _row_is_blank(values):
+                rows.append((row_index, row))
     if not headers:
         raise ImportFileError("XLSX is empty.")
     if not rows:

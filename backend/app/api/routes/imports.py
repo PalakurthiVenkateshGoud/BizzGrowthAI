@@ -465,9 +465,10 @@ def confirm_import(
         priority = {
             "customers": 0,
             "leads": 1,
-            "transactions": 2,
-            "campaigns": 3,
-            "follow_ups": 4,
+            "products": 2,
+            "transactions": 3,
+            "campaigns": 4,
+            "follow_ups": 5,
         }
         source_rows.sort(
             key=lambda row: (

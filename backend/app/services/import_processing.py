@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+import re
 from decimal import Decimal, InvalidOperation
 from email_validator import EmailNotValidError, validate_email
 from typing import Iterable, Literal
@@ -123,6 +124,9 @@ FIELD_ALIASES: dict[ImportCategory, dict[str, tuple[str, ...]]] = {
         "audience_customer_emails": ("audience_customer_emails", "customer_emails"),
         "audience_lead_emails": ("audience_lead_emails", "lead_emails"),
         "approved": ("approved",),
+        "reach": ("reach",),
+        "clicks": ("clicks",),
+        "conversions": ("conversions",),
     },
     "follow_ups": {
         "lead_email": ("lead_email",),
@@ -191,11 +195,14 @@ def detect_and_map_columns(
         if not isinstance(original, str):
             continue
         header_names.append(original)
-        clean = _clean_header(original)
-        for field, aliases in FIELD_ALIASES[category].items():
-            if clean in {_clean_header(alias) for alias in aliases}:
-                if field not in mapped:
-                    mapped[field] = original
+    for field, aliases in FIELD_ALIASES[category].items():
+        for alias in aliases:
+            match = next(
+                (header for header in header_names if _clean_header(header) == _clean_header(alias)),
+                None,
+            )
+            if match is not None:
+                mapped[field] = match
                 break
 
     unmapped = tuple(
@@ -292,6 +299,13 @@ def _date_time(value: object, field: str) -> tuple[str | None, str | None]:
         parsed = value
     elif isinstance(value, date):
         parsed = datetime.combine(value, datetime.min.time())
+    elif isinstance(value, (int, float)) or (
+        isinstance(value, str) and re.fullmatch(r"\d{5}(?:\.\d+)?", value.strip())
+    ):
+        try:
+            parsed = datetime(1899, 12, 30) + timedelta(days=float(value))
+        except (OverflowError, ValueError):
+            return None, f"{field} must be an ISO date or date-time."
     elif isinstance(value, str) and value.strip():
         try:
             parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
@@ -706,8 +720,8 @@ def _normalize_follow_up(
     if channel not in {"email", "whatsapp", "phone", "in_person"}:
         errors.append("channel must be email, whatsapp, phone, or in_person.")
     priority = str(_row_value(raw, "priority", mapped) or "normal").strip().lower()
-    if priority not in {"low", "normal", "high", "urgent"}:
-        errors.append("priority must be low, normal, high, or urgent.")
+    if priority not in {"low", "medium", "normal", "high", "urgent"}:
+        errors.append("priority must be low, medium, high, normal, or urgent.")
 
     message_value = _row_value(raw, "message", mapped)
     message, error = (
@@ -738,6 +752,8 @@ _BUSINESS_DATASET_TYPES = {
     "leads": "leads",
     "customer": "customers",
     "customers": "customers",
+    "product": "products",
+    "products": "products",
     "transaction": "transactions",
     "transactions": "transactions",
     "campaign": "campaigns",
@@ -788,13 +804,11 @@ def _normalize_business_dataset_rows(
         row_category = _BUSINESS_DATASET_TYPES.get(record_type)
         if row_category is not None:
             row_categories[row_number] = row_category
-            email_value = (
-                raw.get("lead_email")
-                if row_category == "leads"
-                else raw.get("customer_email")
-                if row_category == "customers"
-                else None
+            category_mapped, _, _ = detect_and_map_columns(
+                headers,
+                category=row_category,
             )
+            email_value = _row_value(raw, "email", category_mapped) if row_category in {"leads", "customers"} else None
             email, error = _email(email_value)
             if error is None and email is not None:
                 if row_category == "leads":
@@ -809,7 +823,7 @@ def _normalize_business_dataset_rows(
         normalized: dict[str, object] | None = None
         errors: tuple[str, ...] = ()
         if row_category is None:
-            errors = ("record_type must be lead, customer, transaction, campaign, or follow_up.",)
+            errors = ("record_type must be lead, customer, product, transaction, campaign, or follow_up.",)
         else:
             category_mapped, _, category_missing = detect_and_map_columns(
                 headers,
@@ -832,6 +846,8 @@ def _normalize_business_dataset_rows(
                     if existing is not None:
                         errors = ("Customer email already exists in this account.",)
                         normalized = None
+            elif row_category == "products":
+                normalized, errors = _normalize_product(raw, category_mapped)
             elif row_category == "transactions":
                 normalized, errors = _normalize_transaction(
                     db=db,
@@ -865,14 +881,18 @@ def _normalize_business_dataset_rows(
                 errors_list.extend(lead_errors)
                 if not audience_customers and not audience_leads:
                     errors_list.append("Campaign needs at least one linked audience record.")
+                approved, approved_error = _boolean(raw.get("approved"))
+                if approved_error:
+                    errors_list.append(approved_error.replace("in_stock", "approved"))
                 performance: dict[str, int] = {}
                 for metric in ("reach", "clicks", "conversions"):
-                    value, metric_error = _optional_integer(raw.get(metric), metric, 0, 2_147_483_647)
+                    raw_metric = _row_value(raw, metric, category_mapped)
+                    if raw_metric is None or not str(raw_metric).strip():
+                        continue
+                    value, metric_error = _optional_integer(raw_metric, metric, 0, 2_147_483_647)
                     if metric_error:
                         errors_list.append(metric_error)
-                    elif value is None:
-                        errors_list.append(f"{metric} is required for campaign performance.")
-                    else:
+                    elif value is not None:
                         performance[metric] = value
                 if not errors_list:
                     normalized = {
@@ -882,11 +902,11 @@ def _normalize_business_dataset_rows(
                         "status": campaign_status,
                         "budget": float(budget or 0),
                         "content": raw.get("content") or None,
-                        "approved": False,
+                        "approved": approved is True,
                         "is_demo": False,
                         "audience_customer_emails": audience_customers,
                         "audience_lead_emails": audience_leads,
-                        "performance_metrics": performance,
+                        **({"performance_metrics": performance} if performance else {}),
                     }
                 errors = tuple(errors_list)
             else:
@@ -904,8 +924,8 @@ def _normalize_business_dataset_rows(
                 if follow_up_status not in {"pending", "completed", "overdue", "cancelled"}:
                     errors_list.append("follow_up_status must be pending, completed, overdue, or cancelled.")
                 priority = str(raw.get("priority") or "normal").strip().lower()
-                if priority not in {"low", "normal", "high", "urgent"}:
-                    errors_list.append("priority must be low, normal, high, or urgent.")
+                if priority not in {"low", "medium", "normal", "high", "urgent"}:
+                    errors_list.append("priority must be low, medium, high, normal, or urgent.")
                 channel = str(raw.get("channel") or "phone").strip().lower().replace(" ", "_")
                 if channel not in {"email", "whatsapp", "phone", "in_person"}:
                     errors_list.append("channel must be email, whatsapp, phone, or in_person.")
