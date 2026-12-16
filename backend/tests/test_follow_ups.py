@@ -80,6 +80,7 @@ def test_follow_up_crud_and_utc_date_status_handling(client):
             "lead_id": lead_id,
             "due_at": future_due.isoformat(),
             "status": "pending",
+            "priority": "medium",
             "channel": "email",
             "is_demo": False,
         })
@@ -87,6 +88,7 @@ def test_follow_up_crud_and_utc_date_status_handling(client):
         record = created.json()
         record_id = record["id"]
         assert record["status"] == "pending"
+        assert record["priority"] == "medium"
         assert record["ai_generated"] is False
         assert datetime.fromisoformat(record["due_at"]).utcoffset() == timedelta(0)
 
@@ -97,6 +99,15 @@ def test_follow_up_crud_and_utc_date_status_handling(client):
         })
         assert filtered.status_code == 200
         assert any(item["id"] == record_id for item in filtered.json())
+
+        analytics_follow_ups = client.get("/api/analytics/follow-ups", params={
+            "status": "pending",
+        })
+        assert analytics_follow_ups.status_code == 200, analytics_follow_ups.text
+        assert any(
+            item["id"] == record_id and item["priority"] == "medium"
+            for item in analytics_follow_ups.json()["priority_items"]
+        )
 
         completed = client.patch(f"/api/follow-ups/{record_id}", json={
             "status": "completed",

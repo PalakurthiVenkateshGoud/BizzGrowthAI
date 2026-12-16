@@ -191,7 +191,7 @@ class FollowUpPriorityItem(BaseModel):
     customer_id: int | None
     due_at: datetime
     status: Literal["pending", "overdue"]
-    priority: Literal["low", "normal", "high", "urgent"]
+    priority: Literal["low", "medium", "normal", "high", "urgent"]
     channel: str
     contact_name: str
     contact_email: str | None

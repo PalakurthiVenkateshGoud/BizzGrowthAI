@@ -111,7 +111,7 @@ type ApiLead = {
 
 type FollowUpStatus = "pending" | "completed" | "overdue" | "cancelled";
 type FollowUpChannel = "email" | "whatsapp" | "phone" | "in_person";
-type FollowUpPriority = "low" | "normal" | "high" | "urgent";
+type FollowUpPriority = "low" | "medium" | "normal" | "high" | "urgent";
 
 type ApiFollowUp = {
   id: number;

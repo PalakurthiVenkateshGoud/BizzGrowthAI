@@ -622,6 +622,7 @@ def followup_analytics(
                 (FollowUp.priority == "urgent", 0),
                 (FollowUp.priority == "high", 1),
                 (FollowUp.priority == "normal", 2),
+                (FollowUp.priority == "medium", 2),
                 else_=3,
             ),
             FollowUp.due_at.asc(),

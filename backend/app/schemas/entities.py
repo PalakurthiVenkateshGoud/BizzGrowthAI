@@ -308,7 +308,7 @@ class FollowUpBase(ORMModel):
     customer_id: int | None = None
     due_at: datetime
     status: Literal["pending", "completed", "overdue", "cancelled"] = "pending"
-    priority: Literal["low", "normal", "high", "urgent"] = "normal"
+    priority: Literal["low", "medium", "normal", "high", "urgent"] = "normal"
     channel: Literal["email", "whatsapp", "phone", "in_person"] = "email"
     message: str | None = Field(default=None, max_length=5000)
     is_demo: bool = False
@@ -330,7 +330,7 @@ class FollowUpUpdate(ORMModel):
     customer_id: int | None = None
     due_at: datetime | None = None
     status: Literal["pending", "completed", "overdue", "cancelled"] | None = None
-    priority: Literal["low", "normal", "high", "urgent"] | None = None
+    priority: Literal["low", "medium", "normal", "high", "urgent"] | None = None
     channel: Literal["email", "whatsapp", "phone", "in_person"] | None = None
     message: str | None = Field(default=None, max_length=5000)
     is_demo: bool | None = None

@@ -78,6 +78,7 @@ def analytics_client(tmp_path):
             FollowUp(
                 due_at=datetime(2026, 1, 1, 9, 0),
                 status="pending",
+                priority="medium",
                 channel="email",
                 is_demo=False,
                 created_at=datetime(2025, 12, 31, 18, 30),
@@ -156,6 +157,7 @@ def test_analytics_domain_endpoints_apply_filters(analytics_client):
     assert campaigns.json()["scope"]["total"] == 1
     assert follow_ups.status_code == 200
     assert follow_ups.json()["scope"]["total"] == 1
+    assert follow_ups.json()["priority_items"][0]["priority"] == "medium"
 
 
 def test_customer_intelligence_endpoint_is_read_only_and_preserves_unavailable_metrics(analytics_client):
