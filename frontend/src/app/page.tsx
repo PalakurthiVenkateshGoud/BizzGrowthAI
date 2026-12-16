@@ -4707,6 +4707,11 @@ export function DataScreen({
               {preview.missing_required_columns.length > 0 && (
                 <p className="import-error">Missing required columns: {preview.missing_required_columns.join(", ")}</p>
               )}
+              {(preview.invalid_row_count > 0 || preview.duplicate_row_count > 0) && (
+                <p className="model-data-note" role="status">
+                  Confirm will import {preview.expected_effects.create} valid row{preview.expected_effects.create === 1 ? "" : "s"} and skip {preview.invalid_row_count} invalid row{preview.invalid_row_count === 1 ? "" : "s"} and {preview.duplicate_row_count} duplicate{preview.duplicate_row_count === 1 ? "" : "s"}.
+                </p>
+              )}
               <div className="import-preview-rows">
                 {preview.rows.slice(0, 10).map((row) => (
                   <div className="import-preview-row" key={row.source_row_number}>
@@ -4722,7 +4727,7 @@ export function DataScreen({
                 className="primary-button"
                 type="button"
                 onClick={() => void confirmImport()}
-                disabled={importLoading || preview.invalid_row_count > 0 || preview.duplicate_row_count > 0 || preview.valid_row_count === 0}
+                disabled={importLoading || preview.expected_effects.create === 0}
               >
                 {importLoading ? "Importing…" : "Confirm import"}
               </button>

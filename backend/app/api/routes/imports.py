@@ -476,33 +476,29 @@ def confirm_import(
                 row.source_row_number,
             )
         )
-    invalid_count = sum(
-        row.status == "rejected"
-        or (
-            row.error_json
-            and "duplicate_kind" in row.error_json
-            and json.loads(row.error_json).get("duplicate_kind") is not None
-        )
-        for row in source_rows
-    )
     duplicate_count = sum(
-        bool(
-            row.error_json
-            and json.loads(row.error_json).get("duplicate_kind")
-        )
+        bool(_json_dict(row.error_json).get("duplicate_kind"))
         for row in source_rows
     )
     rejected_count = sum(row.status == "rejected" for row in source_rows)
-    if invalid_count > 0:
+    importable_count = sum(
+        bool(row.normalized_json)
+        and not bool(_json_dict(row.error_json).get("duplicate_kind"))
+        for row in source_rows
+    )
+    if importable_count == 0:
         raise HTTPException(
             status_code=422,
-            detail="Import was not confirmed because invalid or duplicate rows were found.",
+            detail="No importable rows remain. Correct the row errors or remove duplicates, then preview the file again.",
         )
 
     batch.status = "importing"
     batch.started_at = datetime.utcnow()
     try:
         for source_row in source_rows:
+            if _json_dict(source_row.error_json).get("duplicate_kind"):
+                source_row.status = "skipped"
+                continue
             if not source_row.normalized_json:
                 source_row.status = "rejected"
                 continue

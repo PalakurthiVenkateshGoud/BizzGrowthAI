@@ -327,6 +327,101 @@ def test_bundled_sample_file_imports_and_populates_dashboard(metadata_db, filena
     ).count() == 5
 
 
+def test_confirm_import_imports_valid_rows_and_skips_invalid_and_duplicate_rows(metadata_db):
+    metadata_db.add(User(
+        id=1,
+        email="partial-import@example.com",
+        password_hash="unused",
+        display_name="Partial Import",
+    ))
+    metadata_db.commit()
+    set_authenticated_user_id(metadata_db, 1)
+
+    dataset = BusinessDataset(name="Partial Import Dataset", is_active=False)
+    version = DatasetVersion(dataset=dataset, version_number=1, status="draft")
+    batch = ImportBatch(
+        dataset_version=version,
+        idempotency_key="partial-import-batch",
+        status="validated",
+        summary_json=json.dumps({"category": "leads", "append_to_active": False}),
+    )
+    uploaded = UploadedFile(
+        import_batch=batch,
+        original_name="mixed-leads.csv",
+        sha256="e" * 64,
+        mime_type="text/csv",
+        file_format="csv",
+        file_size_bytes=120,
+        status="validated",
+    )
+    metadata_db.add_all([dataset, version, batch, uploaded])
+    metadata_db.flush()
+
+    rows = [
+        SourceRow(
+            dataset_version=version,
+            import_batch=batch,
+            uploaded_file=uploaded,
+            source_row_number=2,
+            raw_json='{"name":"Valid Lead"}',
+            normalized_json=json.dumps({
+                "name": "Valid Lead",
+                "email": "valid@example.com",
+                "phone": None,
+                "source": "Website",
+                "status": "new",
+                "engagement_score": 50,
+                "is_demo": False,
+            }),
+            target_table="leads",
+            status="validated",
+            error_json="{}",
+        ),
+        SourceRow(
+            dataset_version=version,
+            import_batch=batch,
+            uploaded_file=uploaded,
+            source_row_number=3,
+            raw_json='{"name":"Invalid Lead"}',
+            normalized_json=None,
+            target_table=None,
+            status="rejected",
+            error_json=json.dumps({"errors": ["Invalid email"]}),
+        ),
+        SourceRow(
+            dataset_version=version,
+            import_batch=batch,
+            uploaded_file=uploaded,
+            source_row_number=4,
+            raw_json='{"name":"Duplicate Lead"}',
+            normalized_json=json.dumps({
+                "name": "Duplicate Lead",
+                "email": "valid@example.com",
+                "phone": None,
+                "source": "Website",
+                "status": "new",
+                "engagement_score": 50,
+                "is_demo": False,
+            }),
+            target_table="leads",
+            status="skipped",
+            error_json=json.dumps({"duplicate_kind": "duplicate_in_file"}),
+        ),
+    ]
+    metadata_db.add_all(rows)
+    metadata_db.commit()
+
+    confirmation = confirm_import(batch.id, None, metadata_db)
+
+    assert confirmation.imported_count == 1
+    assert confirmation.rejected_count == 1
+    assert confirmation.duplicate_count == 1
+    assert metadata_db.query(Lead).filter_by(dataset_version_id=version.id).count() == 1
+    assert [row.status for row in metadata_db.query(SourceRow).order_by(SourceRow.source_row_number)] == [
+        "imported", "rejected", "skipped",
+    ]
+
+
 def test_business_dataset_import_supports_template_headers_and_products(metadata_db):
     metadata_db.add(User(
         id=1,

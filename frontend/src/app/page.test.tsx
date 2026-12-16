@@ -1188,6 +1188,84 @@ describe("Phase 11 Data screen", () => {
     });
   });
 
+  it("lets users import valid rows while reporting invalid rows as skipped", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      if (path === "/datasets") return jsonResponse([]);
+      if (path === "/ml/workflows") return jsonResponse([]);
+      if (path === "/imports/preview" && init?.method === "POST") {
+        return jsonResponse({
+          batch_id: 18,
+          idempotency_key: "partial-batch-key",
+          category: "leads",
+          detected_category: "leads",
+          original_name: "mixed-leads.csv",
+          file_format: "csv",
+          sheet_name: null,
+          mapped_columns: { name: "name", email: "email", source: "source" },
+          unmapped_columns: [],
+          missing_required_columns: [],
+          valid_row_count: 1,
+          invalid_row_count: 1,
+          duplicate_row_count: 0,
+          expected_effects: { create: 1, reject: 1, duplicate: 0 },
+          rows: [{
+            source_row_number: 3,
+            raw: { name: "Valid Lead", email: "valid@example.com", source: "Website" },
+            normalized: { name: "Valid Lead", email: "valid@example.com", source: "Website", is_demo: false },
+            errors: [],
+            warnings: [],
+            transformations: [],
+            duplicate_kind: null,
+          }, {
+            source_row_number: 4,
+            raw: { name: "Invalid Lead", email: "not-an-email", source: "Website" },
+            normalized: null,
+            errors: ["email contains an invalid email."],
+            warnings: [],
+            transformations: [],
+            duplicate_kind: null,
+          }],
+        });
+      }
+      if (path === "/imports/18/confirm" && init?.method === "POST") {
+        return jsonResponse({
+          batch_id: 18,
+          dataset_id: 3,
+          dataset_version_id: 21,
+          status: "completed",
+          imported_count: 1,
+          rejected_count: 1,
+          duplicate_count: 0,
+          failed_count: 0,
+        });
+      }
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(<DataScreen
+      showToast={vi.fn()}
+      modelStatus={null}
+      training={false}
+      onTrain={vi.fn()}
+    />);
+
+    const file = new File([
+      "name,email,source\nValid Lead,valid@example.com,Website\nInvalid Lead,not-an-email,Website",
+    ], "mixed-leads.csv", { type: "text/csv" });
+    fireEvent.change(await screen.findByLabelText("Choose a CSV or XLSX file"), {
+      target: { files: [file] },
+    });
+
+    expect(await screen.findByText("Preview summary")).toBeInTheDocument();
+    expect(screen.getByText(/Confirm will import 1 valid row and skip 1 invalid row/)).toBeInTheDocument();
+    const confirmButton = screen.getByRole("button", { name: "Confirm import" });
+    expect(confirmButton).toBeEnabled();
+    fireEvent.click(confirmButton);
+    expect(await screen.findByText(/Import completed: 1 imported, 1 rejected, 0 duplicates/)).toBeInTheDocument();
+  });
+
   it("previews associated records with the append-to-active option", async () => {
     let previewUrl: URL | null = null;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
