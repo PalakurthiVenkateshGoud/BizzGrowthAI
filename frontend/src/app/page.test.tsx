@@ -512,7 +512,7 @@ describe("Customer Intelligence", () => {
 });
 
 describe("Home authentication", () => {
-  it("shows sign-in and makes no protected requests when no session exists", async () => {
+  it("shows registration first and makes no protected requests without a session", async () => {
     const requestedPaths: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
@@ -523,7 +523,7 @@ describe("Home authentication", () => {
 
     render(<Home />);
 
-    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "New Here?" })).toBeInTheDocument();
     expect(requestedPaths).toContain("/auth/me");
     expect(requestedPaths).not.toContain("/leads");
     expect(requestedPaths).not.toContain("/datasets");
@@ -552,12 +552,208 @@ describe("Home authentication", () => {
     act(() => controller.abort());
 
     expect(await screen.findByRole("heading", { name: "Session unavailable" })).toBeInTheDocument();
-    expect(screen.getByText("Session verification timed out.")).toBeInTheDocument();
+    expect(screen.getByText("Session verification timed out. Check your connection and retry.")).toBeInTheDocument();
     expect(timeout).toHaveBeenCalledWith(15_000);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "New Here?" })).toBeInTheDocument();
     expect(requests.every((request) => request.credentials === "include")).toBe(true);
     timeout.mockRestore();
+  });
+
+  it("validates all registration fields and supports password visibility", async () => {
+    const requestedPaths: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      requestedPaths.push(url.pathname.replace(/^\/api/, ""));
+      return jsonResponse({ detail: "Authentication required" }, 401);
+    }));
+
+    render(<Home />);
+    await screen.findByRole("heading", { name: "New Here?" });
+    fireEvent.click(screen.getByRole("button", { name: "Create Account" }));
+    expect(await screen.findByText("Enter your full name.")).toBeInTheDocument();
+    expect(screen.getByText("Enter your email address.")).toBeInTheDocument();
+    expect(screen.getByText("Enter your password.")).toBeInTheDocument();
+    expect(screen.getByText("Confirm your password.")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "New Owner" } });
+    fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "not-an-email" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "short7!" } });
+    fireEvent.change(screen.getByLabelText("Confirm Password"), { target: { value: "different" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Account" }));
+    expect(await screen.findByText("Enter a valid email address.")).toBeInTheDocument();
+    expect(screen.getByText("Use at least 8 characters.")).toBeInTheDocument();
+    expect(screen.getByText("Passwords do not match.")).toBeInTheDocument();
+    expect(requestedPaths).toEqual(["/auth/me"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show password" }));
+    expect(screen.getByLabelText("Password")).toHaveAttribute("type", "text");
+    fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
+    expect(screen.getByLabelText("Password")).toHaveAttribute("type", "password");
+  });
+
+  it("registers, verifies the cookie session, and opens the dashboard", async () => {
+    const requests: Array<{ path: string; credentials?: RequestCredentials; body?: Record<string, unknown> }> = [];
+    let sessionEstablished = false;
+    let registrationCalls = 0;
+    let resolveRegistration!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+      requests.push({ path, credentials: init?.credentials, body });
+      if (path === "/auth/me") {
+        if (!sessionEstablished) return jsonResponse({ detail: "Authentication required" }, 401);
+        return jsonResponse({
+          id: 8,
+          email: "new-owner@example.com",
+          display_name: "New Workspace Owner",
+          is_active: true,
+        });
+      }
+      if (path === "/auth/register") {
+        registrationCalls += 1;
+        return new Promise<Response>((resolve) => {
+          resolveRegistration = (response) => {
+            sessionEstablished = true;
+            resolve(response);
+          };
+        });
+      }
+      if (path === "/leads" || path === "/leads/prioritized") return jsonResponse([]);
+      if (path === "/leads/model/status") return jsonResponse({ status: "not_trained", model_ready: false });
+      if (path === "/datasets") return jsonResponse([]);
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(<Home />);
+    await screen.findByRole("heading", { name: "New Here?" });
+    fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "New Workspace Owner" } });
+    fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "new-owner@example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secure8!" } });
+    fireEvent.change(screen.getByLabelText("Confirm Password"), { target: { value: "secure8!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Account" }));
+    fireEvent.click(screen.getByRole("button", { name: /creating account/i }));
+    expect(registrationCalls).toBe(1);
+    await waitFor(() => expect(resolveRegistration).toBeTypeOf("function"));
+    await act(async () => resolveRegistration(jsonResponse({ user: {} }, 201)));
+
+    expect(await screen.findByText("New Workspace Owner")).toBeInTheDocument();
+    const registration = requests.find((request) => request.path === "/auth/register");
+    expect(registration?.credentials).toBe("include");
+    expect(registration?.body).toEqual({
+      email: "new-owner@example.com",
+      display_name: "New Workspace Owner",
+      password: "secure8!",
+    });
+    expect(registration?.body).not.toHaveProperty("confirm_password");
+    expect(requests.filter((request) => request.path === "/auth/me")).toHaveLength(2);
+    expect(requests.every((request) => request.credentials === "include")).toBe(true);
+    expect(requests.some((request) => request.path === "/auth/login")).toBe(false);
+  });
+
+  it("restores a valid cookie session on page refresh and logs out through the API", async () => {
+    let sessionActive = true;
+    const requests: Array<{ path: string; credentials?: RequestCredentials }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      requests.push({ path, credentials: init?.credentials });
+      if (path === "/auth/me") {
+        return sessionActive
+          ? jsonResponse({
+            id: 3,
+            email: "returning@example.com",
+            display_name: "Returning Owner",
+            is_active: true,
+          })
+          : jsonResponse({ detail: "Authentication required" }, 401);
+      }
+      if (path === "/auth/logout") {
+        sessionActive = false;
+        return new Response(null, { status: 204 });
+      }
+      if (path === "/leads" || path === "/leads/prioritized") return jsonResponse([]);
+      if (path === "/leads/model/status") return jsonResponse({ status: "not_trained", model_ready: false });
+      if (path === "/datasets") return jsonResponse([]);
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(<Home />);
+    expect(await screen.findByText("Returning Owner")).toBeInTheDocument();
+    expect(requests).toContainEqual({ path: "/auth/me", credentials: "include" });
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("heading", { name: "New Here?" })).toBeInTheDocument();
+    expect(requests).toContainEqual({ path: "/auth/logout", credentials: "include" });
+  });
+
+  it("shows a useful duplicate-account error and lets an existing user switch to login", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      if (path === "/auth/me") return jsonResponse({ detail: "Authentication required" }, 401);
+      if (path === "/auth/register") {
+        return jsonResponse({ detail: "An account with this email already exists." }, 409);
+      }
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(<Home />);
+    await screen.findByRole("heading", { name: "New Here?" });
+    fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "Existing Owner" } });
+    fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "owner@example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secure8!" } });
+    fireEvent.change(screen.getByLabelText("Confirm Password"), { target: { value: "secure8!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Account" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "An account with this email already exists. Sign in instead.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("heading", { name: "Welcome Back!" })).toBeInTheDocument();
+  });
+
+  it("shows invalid-login errors and retries after a network failure", async () => {
+    let loginRequests = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      if (path === "/auth/me" && loginRequests < 2) {
+        return jsonResponse({ detail: "Authentication required" }, 401);
+      }
+      if (path === "/auth/login") {
+        loginRequests += 1;
+        if (loginRequests === 1) throw new TypeError("fetch failed");
+        if (loginRequests === 2) return jsonResponse({ detail: "Invalid email or password." }, 401);
+        return jsonResponse({ user: {} });
+      }
+      if (path === "/auth/me") {
+        return jsonResponse({
+          id: 2,
+          email: "owner@example.com",
+          display_name: "Workspace Owner",
+          is_active: true,
+        });
+      }
+      if (path === "/leads" || path === "/leads/prioritized") return jsonResponse([]);
+      if (path === "/leads/model/status") return jsonResponse({ status: "not_trained", model_ready: false });
+      if (path === "/datasets") return jsonResponse([]);
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(<Home />);
+    await screen.findByRole("heading", { name: "New Here?" });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "owner@example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secure8!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Login" }));
+    expect(await screen.findByText(/couldn’t connect to BizzGrowthAI/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The email or password you entered is incorrect.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Login" }));
+    expect(await screen.findByText("Workspace Owner")).toBeInTheDocument();
   });
 
   it("verifies the session after login and sends cookies on API requests", async () => {
@@ -589,14 +785,16 @@ describe("Home authentication", () => {
     }));
 
     render(<Home />);
-    await screen.findByRole("heading", { name: "Welcome back" });
-    fireEvent.change(screen.getByLabelText("Email address"), {
+    await screen.findByRole("heading", { name: "New Here?" });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("heading", { name: "Welcome Back!" });
+    fireEvent.change(screen.getByLabelText("Email Address"), {
       target: { value: "owner@example.com" },
     });
     fireEvent.change(screen.getByLabelText("Password"), {
       target: { value: "long-secure-password" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /sign in/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Login" }));
 
     expect(await screen.findByText("Workspace Owner")).toBeInTheDocument();
     expect(sessionChecks).toBe(2);
@@ -628,7 +826,7 @@ describe("Home authentication", () => {
 
     render(<Home />);
 
-    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "New Here?" })).toBeInTheDocument();
   });
 });
 

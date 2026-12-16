@@ -1,9 +1,11 @@
-from datetime import datetime
+import logging
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
 from app.database.connection import get_db
@@ -21,6 +23,7 @@ from app.services.auth import (
 
 router = APIRouter()
 _login_attempts: dict[str, list[float]] = {}
+logger = logging.getLogger(__name__)
 
 
 class RegisterRequest(BaseModel):
@@ -28,14 +31,14 @@ class RegisterRequest(BaseModel):
 
     email: EmailStr
     display_name: str = Field(min_length=1, max_length=160)
-    password: str = Field(min_length=12, max_length=128)
+    password: str
 
 
 class LoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     email: EmailStr
-    password: str = Field(min_length=1, max_length=128)
+    password: str
 
 
 class AuthUserResponse(BaseModel):
@@ -73,9 +76,33 @@ def _check_login_rate_limit(email: str) -> None:
     _login_attempts[email] = attempts
 
 
+def _seed_registered_user_demo_data(user_id: int, bind: Engine) -> None:
+    db = sessionmaker(bind=bind, autoflush=False, autocommit=False)()
+    try:
+        seed_demo_dataset(db, user_id)
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Could not seed demo data for newly registered user %s.", user_id)
+    finally:
+        db.close()
+
+
 @router.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, response: Response, db: Session = Depends(get_db)) -> AuthResponse:
+def register(
+    payload: RegisterRequest,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
     email = normalize_email(str(payload.email))
+    display_name = payload.display_name.strip()
+    if not display_name:
+        raise HTTPException(status_code=422, detail="Full name is required.")
+    if len(payload.password) < 8:
+        raise HTTPException(status_code=422, detail="Password must be at least 8 characters.")
+    if len(payload.password) > 128:
+        raise HTTPException(status_code=422, detail="Password must be no more than 128 characters.")
     if db.query(User).filter(User.email == email).first() is not None:
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
     try:
@@ -84,22 +111,31 @@ def register(payload: RegisterRequest, response: Response, db: Session = Depends
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     user = User(
         email=email,
-        display_name=payload.display_name.strip(),
+        display_name=display_name,
         password_hash=password_hash,
         is_active=True,
     )
-    db.add(user)
-    db.flush()
-    seed_demo_dataset(db, user.id)
-    db.commit()
+    try:
+        db.add(user)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="An account with this email already exists.",
+        ) from exc
     db.refresh(user)
     token = create_session(db, user)
     _set_session_cookie(response, token)
-    return AuthResponse(user=AuthUserResponse.model_validate(user))
+    auth_response = AuthResponse(user=AuthUserResponse.model_validate(user))
+    background_tasks.add_task(_seed_registered_user_demo_data, user.id, db.get_bind())
+    return auth_response
 
 
 @router.post("/auth/login", response_model=AuthResponse)
 def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)) -> AuthResponse:
+    if not payload.password or len(payload.password) > 128:
+        raise HTTPException(status_code=422, detail="Enter a valid password.")
     email = normalize_email(str(payload.email))
     _check_login_rate_limit(email)
     user = db.query(User).filter(User.email == email).first()
@@ -123,7 +159,6 @@ def me(
 def logout(
     response: Response,
     request: Request,
-    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
     token = request.cookies.get("bizzgrowth_session")

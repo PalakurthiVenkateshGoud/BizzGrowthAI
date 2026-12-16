@@ -19,10 +19,14 @@ import {
   Copy,
   Database,
   Download,
+  Eye,
+  EyeOff,
   Filter,
   History,
   ImagePlus,
   LayoutDashboard,
+  LockKeyhole,
+  Mail,
   LogOut,
   Megaphone,
   Moon,
@@ -411,7 +415,12 @@ type ModelStatus = {
   evaluation?: { accuracy: number; precision: number; recall: number; roc_auc: number; evaluation_samples: number };
 };
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api";
+const DEFAULT_API_BASE = process.env.NODE_ENV === "production"
+  ? "https://bizzgrowthai-backend.onrender.com/api"
+  : "http://localhost:8000/api";
+const API_BASE = (
+  process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || DEFAULT_API_BASE
+).replace(/\/+$/, "");
 const SESSION_EXPIRED_EVENT = "bizzgrowth-session-expired";
 const SESSION_VERIFICATION_TIMEOUT_MS = 15_000;
 
@@ -445,7 +454,9 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   if (response.status === 401 && !path.startsWith("/auth/")) {
     window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
   }
-  const body: unknown = response.status === 204 ? undefined : await response.json();
+  const body: unknown = response.status === 204
+    ? undefined
+    : await response.json().catch(() => undefined);
   if (!response.ok) {
     const detail = typeof body === "object" && body !== null && "detail" in body
       ? body.detail
@@ -599,14 +610,27 @@ export default function Home() {
     if (error instanceof ApiRequestError && error.status === 401) {
       setAuthStatus("unauthenticated");
     } else {
-      const message = error instanceof Error
-        ? error.message
-        : typeof error === "object"
-          && error !== null
-          && "message" in error
-          && typeof error.message === "string"
-          ? error.message
-          : "Could not verify the session.";
+      let message = "Could not verify the session.";
+      const errorName = typeof error === "object" && error !== null && "name" in error
+        && typeof error.name === "string"
+        ? error.name
+        : error instanceof Error
+          ? error.name
+          : "";
+      if (error instanceof TypeError) {
+        message = "We couldn’t connect to BizzGrowthAI. Check your connection and retry.";
+      } else if (["TimeoutError", "AbortError"].includes(errorName)) {
+        message = "Session verification timed out. Check your connection and retry.";
+      } else if (error instanceof Error) {
+        message = error.message;
+      } else if (
+        typeof error === "object"
+        && error !== null
+        && "message" in error
+        && typeof error.message === "string"
+      ) {
+        message = error.message;
+      }
       setAuthError(message);
       setAuthStatus("error");
     }
@@ -4784,76 +4808,441 @@ function LoginScreen({
   theme: "light" | "dark";
   onTheme: () => void;
 }) {
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [loginError, setLoginError] = useState("");
-  const [loginLoading, setLoginLoading] = useState(false);
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setLoginError("");
-    setLoginLoading(true);
+  type AuthField = "displayName" | "email" | "password" | "confirmPassword";
+  type AuthFieldErrors = Partial<Record<AuthField, string>>;
+  const [mode, setMode] = useState<"login" | "register">("register");
+  const [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<AuthFieldErrors>({});
+  const [formError, setFormError] = useState("");
+  const [retryMode, setRetryMode] = useState<"request" | "session" | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [confirmationVisible, setConfirmationVisible] = useState(false);
+  const submissionLock = useRef(false);
+
+  function validate(): AuthFieldErrors {
+    const errors: AuthFieldErrors = {};
+    if (mode === "register" && !displayName.trim()) {
+      errors.displayName = "Enter your full name.";
+    }
+    if (!email.trim()) {
+      errors.email = "Enter your email address.";
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      errors.email = "Enter a valid email address.";
+    }
+    if (!password) {
+      errors.password = "Enter your password.";
+    } else if (mode === "register" && password.length < 8) {
+      errors.password = "Use at least 8 characters.";
+    } else if (password.length > 128) {
+      errors.password = "Password must be 128 characters or fewer.";
+    }
+    if (mode === "register") {
+      if (!confirmPassword) {
+        errors.confirmPassword = "Confirm your password.";
+      } else if (confirmPassword !== password) {
+        errors.confirmPassword = "Passwords do not match.";
+      }
+    }
+    return errors;
+  }
+
+  function getAuthError(error: unknown): string {
+    if (error instanceof ApiRequestError) {
+      if (error.status === 401) return "The email or password you entered is incorrect.";
+      if (error.status === 409) return "An account with this email already exists. Sign in instead.";
+      if (error.status === 422) return error.message;
+      if (error.status === 429) return error.message || "Too many attempts. Please wait and try again.";
+      if (error.status === 503) return error.message || "The service is starting. Please try again shortly.";
+      if (error.status >= 500) return error.message || "The service is temporarily unavailable.";
+      return error.message;
+    }
+    if (error instanceof TypeError) {
+      return "We couldn’t connect to BizzGrowthAI. Check your connection and try again.";
+    }
+    const errorName = typeof error === "object" && error !== null && "name" in error
+      && typeof error.name === "string"
+      ? error.name
+      : error instanceof Error
+        ? error.name
+        : "";
+    if (["TimeoutError", "AbortError"].includes(errorName)) {
+      return "Session verification timed out. Check your connection and try again.";
+    }
+    if (error instanceof Error) return error.message;
+    return "Something went wrong. Please try again.";
+  }
+
+  function isRetryable(error: unknown): boolean {
+    return error instanceof TypeError
+      || (error instanceof ApiRequestError && error.status >= 500);
+  }
+
+  async function verifySession(recoverWithCredentials: boolean) {
+    try {
+      const user = await apiRequest<AuthenticatedUser>("/auth/me", {
+        signal: AbortSignal.timeout(SESSION_VERIFICATION_TIMEOUT_MS),
+      });
+      onLogin(user);
+    } catch (error) {
+      if (
+        recoverWithCredentials
+        && error instanceof ApiRequestError
+        && error.status === 401
+      ) {
+        await apiRequest("/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ email: email.trim(), password }),
+        });
+        const user = await apiRequest<AuthenticatedUser>("/auth/me", {
+          signal: AbortSignal.timeout(SESSION_VERIFICATION_TIMEOUT_MS),
+        });
+        onLogin(user);
+        return;
+      }
+      throw error;
+    }
+  }
+
+  async function submitAuth() {
+    if (submissionLock.current) return;
+    const errors = validate();
+    setFieldErrors(errors);
+    setFormError("");
+    setRetryMode(null);
+    if (Object.keys(errors).length > 0) {
+      const firstInvalidField = Object.keys(errors)[0];
+      document.getElementById(`auth-${firstInvalidField}`)?.focus();
+      return;
+    }
+
+    submissionLock.current = true;
+    setSubmitting(true);
+    let credentialsAccepted = false;
     try {
       await apiRequest(mode === "register" ? "/auth/register" : "/auth/login", {
         method: "POST",
         body: JSON.stringify({
-          email: String(form.get("email") || ""),
-          ...(mode === "register"
-            ? { display_name: String(form.get("display_name") || "").trim() }
-            : {}),
-          password: String(form.get("password") || ""),
+          email: email.trim(),
+          ...(mode === "register" ? { display_name: displayName.trim() } : {}),
+          password,
         }),
       });
-      const user = await apiRequest<AuthenticatedUser>("/auth/me");
-      onLogin(user);
+      credentialsAccepted = true;
+      await verifySession(mode === "register");
     } catch (error: unknown) {
-      setLoginError(error instanceof Error ? error.message : "Could not sign in.");
+      setFormError(credentialsAccepted
+        ? "Your account is ready, but we couldn’t verify the session. Retry to continue without creating another account."
+        : getAuthError(error));
+      setRetryMode(credentialsAccepted ? "session" : isRetryable(error) ? "request" : null);
     } finally {
-      setLoginLoading(false);
+      submissionLock.current = false;
+      setSubmitting(false);
     }
   }
+
+  async function retryAuth() {
+    if (submissionLock.current) return;
+    submissionLock.current = true;
+    setSubmitting(true);
+    setFormError("");
+    const previousRetryMode = retryMode;
+    setRetryMode(null);
+    try {
+      if (previousRetryMode === "session") {
+        await verifySession(true);
+      } else {
+        await submitAuthRetry();
+      }
+    } catch (error: unknown) {
+      setFormError(getAuthError(error));
+      setRetryMode(
+        previousRetryMode === "session" || isRetryable(error)
+          ? previousRetryMode ?? "request"
+          : null,
+      );
+    } finally {
+      submissionLock.current = false;
+      setSubmitting(false);
+    }
+  }
+
+  async function submitAuthRetry() {
+    if (mode === "register") {
+      try {
+        const user = await apiRequest<AuthenticatedUser>("/auth/me", {
+          signal: AbortSignal.timeout(SESSION_VERIFICATION_TIMEOUT_MS),
+        });
+        onLogin(user);
+        return;
+      } catch (error) {
+        if (!(error instanceof ApiRequestError) || error.status !== 401) throw error;
+      }
+      try {
+        await apiRequest("/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ email: email.trim(), password }),
+        });
+      } catch (error) {
+        if (!(error instanceof ApiRequestError) || error.status !== 401) throw error;
+        await apiRequest("/auth/register", {
+          method: "POST",
+          body: JSON.stringify({
+            email: email.trim(),
+            display_name: displayName.trim(),
+            password,
+          }),
+        });
+        await verifySession(true);
+        return;
+      }
+      await verifySession(false);
+      return;
+    }
+    await apiRequest("/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email: email.trim(), password }),
+    });
+    await verifySession(false);
+  }
+
+  function switchMode(nextMode: "login" | "register") {
+    setMode(nextMode);
+    setPassword("");
+    setConfirmPassword("");
+    setFieldErrors({});
+    setFormError("");
+    setRetryMode(null);
+    setPasswordVisible(false);
+    setConfirmationVisible(false);
+  }
+
+  function fieldError(field: AuthField) {
+    return fieldErrors[field] ? (
+      <span className="auth-field-error" id={`auth-${field}-error`}>
+        {fieldErrors[field]}
+      </span>
+    ) : null;
+  }
+
   return (
-    <main className="login-page">
+    <main className="auth-page">
       <button className="login-theme icon-button" onClick={onTheme} aria-label="Toggle theme">
         {theme === "light" ? <Moon size={18} /> : <Sun size={18} />}
       </button>
-      <form className="login-card" onSubmit={submit}>
-        <Brand />
-        <div className="login-heading">
-          <h1>{mode === "register" ? "Create your account" : "Welcome back"}</h1>
-          <p>Smarter Business. Intelligent Growth.</p>
-        </div>
-        {mode === "register" && (
-          <label><span>Name</span><input name="display_name" type="text" maxLength={160} required /></label>
-        )}
-        <label><span>Email address</span><input name="email" type="email" required /></label>
-        <label>
-          <span>Password</span>
-          <input
-            name="password"
-            type="password"
-            minLength={12}
-            maxLength={mode === "register" ? 128 : undefined}
-            required
-          />
-        </label>
-        {loginError && <p className="import-error" role="alert">{loginError}</p>}
-        <button className="primary-button login-button" type="submit" disabled={loginLoading}>
-          {loginLoading
-            ? mode === "register" ? "Creating account…" : "Signing in…"
-            : mode === "register" ? "Create account" : "Sign in"} <ArrowRight size={16} />
-        </button>
-        <button
-          className="secondary-button"
-          type="button"
-          onClick={() => {
-            setMode((current) => current === "login" ? "register" : "login");
-            setLoginError("");
-          }}
-        >
-          {mode === "register" ? "Already have an account? Sign in" : "New here? Create an account"}
-        </button>
-        <small>Your credentials are submitted to the configured backend.</small>
-      </form>
+      <div className="auth-layout">
+        <section className="auth-story" aria-label="About BizzGrowthAI">
+          <Brand />
+          <div className="auth-story-copy">
+            <span className="auth-eyebrow">YOUR BUSINESS, MOVING FORWARD</span>
+            <h2>Make your next move your best one.</h2>
+            <p>One clear view of your customers, leads, and opportunities to grow.</p>
+          </div>
+          <div className="auth-benefits">
+            <div className="auth-benefit">
+              <span><TrendingUp size={18} /></span>
+              <div><strong>See the whole picture</strong><small>Bring business insights into one workspace.</small></div>
+            </div>
+            <div className="auth-benefit">
+              <span><Target size={18} /></span>
+              <div><strong>Focus on what matters</strong><small>Keep leads and follow-ups moving forward.</small></div>
+            </div>
+            <div className="auth-benefit">
+              <span><LockKeyhole size={18} /></span>
+              <div><strong>Your workspace stays yours</strong><small>Private, secure account-based access.</small></div>
+            </div>
+          </div>
+          <p className="auth-story-footer">Smarter business. Intelligent growth.</p>
+        </section>
+        <section className="auth-panel" aria-labelledby="auth-title">
+          <form
+            className="auth-card"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitAuth();
+            }}
+          >
+            <div className="auth-heading" key={mode}>
+              <span className="auth-heading-mark" aria-hidden="true">
+                {mode === "register" ? <Sparkles size={18} /> : <LockKeyhole size={18} />}
+              </span>
+              <h1 id="auth-title">{mode === "register" ? "New Here?" : "Welcome Back!"}</h1>
+              <p>
+                {mode === "register"
+                  ? "Create your account and start growing your business with BizzGrowthAI."
+                  : "Sign in to continue growing your business."}
+              </p>
+            </div>
+
+            {mode === "register" && (
+              <div className="auth-field">
+                <label htmlFor="auth-displayName">Full Name</label>
+                <div className={`auth-input-wrap ${fieldErrors.displayName ? "has-error" : ""}`}>
+                  <UserRound size={17} aria-hidden="true" />
+                  <input
+                    autoComplete="name"
+                    id="auth-displayName"
+                    name="display_name"
+                    value={displayName}
+                    disabled={submitting}
+                    onChange={(event) => {
+                      setDisplayName(event.target.value);
+                      setFieldErrors((current) => ({ ...current, displayName: undefined }));
+                    }}
+                    maxLength={160}
+                    aria-invalid={Boolean(fieldErrors.displayName)}
+                    aria-describedby={fieldErrors.displayName ? "auth-displayName-error" : undefined}
+                    required
+                  />
+                </div>
+                {fieldError("displayName")}
+              </div>
+            )}
+
+            <div className="auth-field">
+              <label htmlFor="auth-email">Email Address</label>
+              <div className={`auth-input-wrap ${fieldErrors.email ? "has-error" : ""}`}>
+                <Mail size={17} aria-hidden="true" />
+                <input
+                  autoComplete="email"
+                  id="auth-email"
+                  name="email"
+                  type="email"
+                  inputMode="email"
+                  value={email}
+                  disabled={submitting}
+                  onChange={(event) => {
+                    setEmail(event.target.value);
+                    setFieldErrors((current) => ({ ...current, email: undefined }));
+                  }}
+                  aria-invalid={Boolean(fieldErrors.email)}
+                  aria-describedby={fieldErrors.email ? "auth-email-error" : undefined}
+                  required
+                />
+              </div>
+              {fieldError("email")}
+            </div>
+
+            <div className="auth-field">
+              <label htmlFor="auth-password">Password</label>
+              <div className={`auth-input-wrap ${fieldErrors.password ? "has-error" : ""}`}>
+                <LockKeyhole size={17} aria-hidden="true" />
+                <input
+                  autoComplete={mode === "register" ? "new-password" : "current-password"}
+                  id="auth-password"
+                  name="password"
+                  type={passwordVisible ? "text" : "password"}
+                  value={password}
+                  disabled={submitting}
+                  onChange={(event) => {
+                    setPassword(event.target.value);
+                    setFieldErrors((current) => ({
+                      ...current,
+                      password: undefined,
+                      confirmPassword: undefined,
+                    }));
+                  }}
+                  maxLength={128}
+                  aria-invalid={Boolean(fieldErrors.password)}
+                  aria-describedby={fieldErrors.password ? "auth-password-error" : undefined}
+                  required
+                />
+                <button
+                  className="auth-visibility"
+                  type="button"
+                  aria-label={passwordVisible ? "Hide password" : "Show password"}
+                  aria-pressed={passwordVisible}
+                  disabled={submitting}
+                  onClick={() => setPasswordVisible((visible) => !visible)}
+                >
+                  {passwordVisible ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+              {fieldError("password")}
+              {mode === "register" && !fieldErrors.password && (
+                <small className="auth-field-hint">Use at least 8 characters.</small>
+              )}
+            </div>
+
+            {mode === "register" && (
+              <div className="auth-field">
+                <label htmlFor="auth-confirmPassword">Confirm Password</label>
+                <div className={`auth-input-wrap ${fieldErrors.confirmPassword ? "has-error" : ""}`}>
+                  <LockKeyhole size={17} aria-hidden="true" />
+                  <input
+                    autoComplete="new-password"
+                    id="auth-confirmPassword"
+                    name="confirm_password"
+                    type={confirmationVisible ? "text" : "password"}
+                    value={confirmPassword}
+                    disabled={submitting}
+                    onChange={(event) => {
+                      setConfirmPassword(event.target.value);
+                      setFieldErrors((current) => ({ ...current, confirmPassword: undefined }));
+                    }}
+                    maxLength={128}
+                    aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                    aria-describedby={fieldErrors.confirmPassword ? "auth-confirmPassword-error" : undefined}
+                    required
+                  />
+                  <button
+                    className="auth-visibility"
+                    type="button"
+                    aria-label={confirmationVisible ? "Hide confirmation password" : "Show confirmation password"}
+                    aria-pressed={confirmationVisible}
+                    disabled={submitting}
+                    onClick={() => setConfirmationVisible((visible) => !visible)}
+                  >
+                    {confirmationVisible ? <EyeOff size={17} /> : <Eye size={17} />}
+                  </button>
+                </div>
+                {fieldError("confirmPassword")}
+              </div>
+            )}
+
+            {formError && (
+              <div className="auth-form-error" role="alert" aria-live="assertive">
+                <CircleAlert size={17} aria-hidden="true" />
+                <span>{formError}</span>
+              </div>
+            )}
+            <button className="primary-button auth-submit" type="submit" disabled={submitting}>
+              {submitting
+                ? <><span className="button-spinner" aria-hidden="true" />{mode === "register" ? "Creating account…" : "Signing in…"}</>
+                : <>{mode === "register" ? "Create Account" : "Login"}<ArrowRight size={17} aria-hidden="true" /></>}
+            </button>
+            {retryMode && (
+              <button
+                className="auth-retry"
+                type="button"
+                onClick={() => void retryAuth()}
+                disabled={submitting}
+              >
+                Retry
+              </button>
+            )}
+            <p className="auth-switch">
+              {mode === "register" ? "Already have an account?" : "New to BizzGrowthAI?"}
+              {" "}
+              <button
+                type="button"
+                onClick={() => switchMode(mode === "register" ? "login" : "register")}
+                disabled={submitting}
+              >
+                {mode === "register" ? "Sign in" : "Create an account"}
+              </button>
+            </p>
+            <div className="auth-secure-note">
+              <LockKeyhole size={13} aria-hidden="true" />
+              <span>Your password is never returned by the API.</span>
+            </div>
+          </form>
+        </section>
+      </div>
     </main>
   );
 }

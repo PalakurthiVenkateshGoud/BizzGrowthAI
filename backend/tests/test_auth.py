@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
@@ -46,6 +47,10 @@ def auth_client(tmp_path):
 
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as client:
+        deadline = monotonic() + 15
+        while app.state.startup_status == "initializing" and monotonic() < deadline:
+            sleep(0.01)
+        assert app.state.startup_status == "ready"
         yield client, engine
     app.dependency_overrides.pop(get_db, None)
 
@@ -55,7 +60,7 @@ def test_register_login_me_and_logout(auth_client):
     registered = client.post("/api/auth/register", json={
         "email": "Owner@Example.com",
         "display_name": "Owner",
-        "password": "long-secure-password",
+        "password": "secure8!",
     })
     assert registered.status_code == 201
     body = registered.json()
@@ -73,10 +78,18 @@ def test_register_login_me_and_logout(auth_client):
 
     login = client.post("/api/auth/login", json={
         "email": "owner@example.com",
-        "password": "long-secure-password",
+        "password": "secure8!",
     })
     assert login.status_code == 200
     assert login.json()["user"]["email"] == "owner@example.com"
+
+    with TestClient(app) as restarted_browser:
+        deadline = monotonic() + 15
+        while app.state.startup_status == "initializing" and monotonic() < deadline:
+            sleep(0.01)
+        assert app.state.startup_status == "ready"
+        restarted_browser.cookies.update(client.cookies)
+        assert restarted_browser.get("/api/auth/me").status_code == 200
 
     with Session(engine) as db:
         user = db.query(User).one()
@@ -103,6 +116,35 @@ def test_login_rejects_invalid_credentials_and_duplicate_registration(auth_clien
         "password": "wrong-password",
     })
     assert invalid.status_code == 401
+
+
+def test_registration_rejects_short_password_without_echoing_it(auth_client):
+    client, engine = auth_client
+    password = "short7!"
+    response = client.post("/api/auth/register", json={
+        "email": "short-password@example.com",
+        "display_name": "Short Password",
+        "password": password,
+    })
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Password must be at least 8 characters."
+    assert password not in response.text
+    with Session(engine) as db:
+        assert db.query(User).filter(
+            User.email == "short-password@example.com",
+        ).count() == 0
+
+
+def test_logout_clears_an_invalid_session_cookie(auth_client):
+    client, _engine = auth_client
+    client.cookies.set("bizzgrowth_session", "invalid-session-token")
+
+    response = client.post("/api/auth/logout")
+
+    assert response.status_code == 204
+    assert "Max-Age=0" in response.headers["set-cookie"]
+    assert client.get("/api/auth/me").status_code == 401
 
 
 def test_business_routes_reject_missing_and_invalid_sessions(auth_client):
@@ -837,6 +879,21 @@ def test_cookie_attributes_are_secure_and_auth_responses_do_not_expose_tokens(
     assert "Path=/" in clear_cookie
     assert "Max-Age=0" in clear_cookie
     assert client.get("https://testserver/api/auth/me").status_code == 401
+
+
+def test_registration_demo_seed_closes_its_session_after_failure(tmp_path, monkeypatch, caplog):
+    engine = create_engine(f"sqlite:///{tmp_path / 'seed-failure.db'}")
+
+    def fail_seed(_db, _user_id):
+        raise RuntimeError("seed failed")
+
+    monkeypatch.setattr(auth_routes, "seed_demo_dataset", fail_seed)
+
+    auth_routes._seed_registered_user_demo_data(1, engine)
+
+    assert engine.pool.checkedout() == 0
+    assert "Could not seed demo data for newly registered user 1." in caplog.text
+    engine.dispose()
 
 
 def test_cookie_secure_setting_defaults_to_deployment_environment(monkeypatch):

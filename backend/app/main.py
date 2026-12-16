@@ -31,30 +31,7 @@ from app.services.lead_scoring import lead_scoring_model
 logger = logging.getLogger(__name__)
 
 
-def _seed_existing_user_datasets() -> None:
-    db = SessionLocal()
-    try:
-        for (user_id,) in db.query(User.id).order_by(User.id.asc()).all():
-            seed_demo_dataset(db, user_id)
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        db.close()
-
-
-async def _seed_existing_user_datasets_in_background() -> None:
-    try:
-        await asyncio.to_thread(_seed_existing_user_datasets)
-    except Exception:
-        logger.exception("Could not seed demo datasets for existing users.")
-        raise
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    init_db()
+def _initialize_application() -> None:
     db = SessionLocal()
     try:
         seed_database(db)
@@ -69,16 +46,43 @@ async def lifespan(app: FastAPI):
                 lead.conversion_probability = prediction["conversion_probability"]
                 lead.classification = prediction["classification"]
             db.commit()
+
+        for (user_id,) in db.query(User.id).order_by(User.id.asc()).all():
+            seed_demo_dataset(db, user_id)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
-    seed_task = asyncio.create_task(
-        _seed_existing_user_datasets_in_background(),
-        name="seed-existing-user-demo-datasets",
-    )
+
+
+async def _initialize_application_in_background(app: FastAPI) -> None:
     try:
-        yield
-    finally:
-        await seed_task
+        await asyncio.to_thread(init_db)
+    except Exception:
+        app.state.startup_status = "failed"
+        logger.exception("Application database schema initialization failed.")
+        return
+
+    app.state.startup_status = "ready"
+    try:
+        await asyncio.to_thread(_initialize_application)
+    except Exception:
+        logger.exception("Background demo seeding or model training failed.")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.startup_status = "initializing"
+    startup_task = asyncio.create_task(
+        _initialize_application_in_background(app),
+        name="initialize-application-database",
+    )
+    app.state.startup_task = startup_task
+    # Do not join the database worker here: startup must not wait for migrations,
+    # large demo imports, or model training.
+    yield
 
 
 app = FastAPI(
@@ -87,6 +91,25 @@ app = FastAPI(
     description="Backend foundation for BizzGrowth AI",
     lifespan=lifespan,
 )
+
+@app.middleware("http")
+async def require_database_initialization(request: Request, call_next):
+    if request.url.path == f"{settings.api_prefix}/health":
+        return await call_next(request)
+    startup_status = getattr(request.app.state, "startup_status", "initializing")
+    if startup_status != "ready":
+        detail = (
+            "Application initialization failed."
+            if startup_status == "failed"
+            else "Application is initializing."
+        )
+        return JSONResponse(
+            status_code=503,
+            content={"detail": detail},
+            headers={"Retry-After": "2"},
+        )
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
