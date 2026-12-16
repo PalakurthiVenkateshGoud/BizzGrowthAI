@@ -560,31 +560,47 @@ describe("Home authentication", () => {
     timeout.mockRestore();
   });
 
-  it("validates all registration fields and supports password visibility", async () => {
+  it("collects registration details only after email verification", async () => {
     const requestedPaths: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
-      requestedPaths.push(url.pathname.replace(/^\/api/, ""));
+      const path = url.pathname.replace(/^\/api/, "");
+      requestedPaths.push(path);
+      if (path === "/auth/register") return jsonResponse({ resend_after_seconds: 60 }, 202);
+      if (path === "/auth/register/verify") return jsonResponse({ message: "Email verified." });
       return jsonResponse({ detail: "Authentication required" }, 401);
     }));
 
     render(<Home />);
     await screen.findByRole("heading", { name: "New Here?" });
+    fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "not-an-email" } });
     fireEvent.click(screen.getByRole("button", { name: "Send verification code" }));
+    expect(await screen.findByText("Enter a valid email address.")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "owner@example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send verification code" }));
+    expect(await screen.findByRole("heading", { name: "Verify your email" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Verify email" }));
+    expect(await screen.findByText("Enter the 6-digit code from your email.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("6-digit verification code"), { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: "Verify email" }));
+    expect(await screen.findByRole("heading", { name: "Create your account" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByText("Enter your full name.")).toBeInTheDocument();
-    expect(screen.getByText("Enter your email address.")).toBeInTheDocument();
     expect(screen.getByText("Enter your password.")).toBeInTheDocument();
     expect(screen.getByText("Confirm your password.")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "New Owner" } });
-    fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "not-an-email" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "short7!" } });
     fireEvent.change(screen.getByLabelText("Confirm Password"), { target: { value: "different" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send verification code" }));
-    expect(await screen.findByText("Enter a valid email address.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
     expect(screen.getByText("Use at least 8 characters.")).toBeInTheDocument();
     expect(screen.getByText("Passwords do not match.")).toBeInTheDocument();
-    expect(requestedPaths).toEqual(["/auth/me"]);
+    expect(requestedPaths).toEqual([
+      "/auth/me",
+      "/auth/register",
+      "/auth/register/verify",
+    ]);
 
     fireEvent.click(screen.getByRole("button", { name: "Show password" }));
     expect(screen.getByLabelText("Password")).toHaveAttribute("type", "text");
@@ -620,6 +636,9 @@ describe("Home authentication", () => {
         });
       }
       if (path === "/auth/register/verify") {
+        return jsonResponse({ message: "Email verified." });
+      }
+      if (path === "/auth/register/complete") {
         sessionEstablished = true;
         return jsonResponse({ user: {} });
       }
@@ -631,10 +650,7 @@ describe("Home authentication", () => {
 
     render(<Home />);
     await screen.findByRole("heading", { name: "New Here?" });
-    fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "New Workspace Owner" } });
     fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "new-owner@example.com" } });
-    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secure8!" } });
-    fireEvent.change(screen.getByLabelText("Confirm Password"), { target: { value: "secure8!" } });
     fireEvent.click(screen.getByRole("button", { name: "Send verification code" }));
     fireEvent.click(screen.getByRole("button", { name: /sending code/i }));
     expect(registrationCalls).toBe(1);
@@ -646,15 +662,22 @@ describe("Home authentication", () => {
     fireEvent.change(screen.getByLabelText("6-digit verification code"), { target: { value: "123456" } });
     fireEvent.click(screen.getByRole("button", { name: "Verify email" }));
 
+    expect(await screen.findByRole("heading", { name: "Create your account" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "New Workspace Owner" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secure8!" } });
+    fireEvent.change(screen.getByLabelText("Confirm Password"), { target: { value: "secure8!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+
     expect(await screen.findByText("New Workspace Owner")).toBeInTheDocument();
     const registration = requests.find((request) => request.path === "/auth/register");
     expect(registration?.credentials).toBe("include");
-    expect(registration?.body).toEqual({
-      email: "new-owner@example.com",
-      display_name: "New Workspace Owner",
-      password: "secure8!",
-    });
-    expect(registration?.body).not.toHaveProperty("confirm_password");
+    expect(registration?.body).toEqual({ email: "new-owner@example.com" });
+    expect(registration?.body).not.toHaveProperty("password");
+    const completion = requests.find((request) => request.path === "/auth/register/complete");
+    expect(completion?.body).toEqual({ display_name: "New Workspace Owner", password: "secure8!" });
+    expect(requests.indexOf(completion!)).toBeGreaterThan(
+      requests.findIndex((request) => request.path === "/auth/register/verify"),
+    );
     expect(requests.some((request) => request.path === "/auth/register/verify" && request.body?.otp === "123456")).toBe(true);
     expect(requests.filter((request) => request.path === "/auth/me")).toHaveLength(2);
     expect(requests.every((request) => request.credentials === "include")).toBe(true);
@@ -709,10 +732,7 @@ describe("Home authentication", () => {
 
     render(<Home />);
     await screen.findByRole("heading", { name: "New Here?" });
-    fireEvent.change(screen.getByLabelText("Full Name"), { target: { value: "Existing Owner" } });
     fireEvent.change(screen.getByLabelText("Email Address"), { target: { value: "owner@example.com" } });
-    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secure8!" } });
-    fireEvent.change(screen.getByLabelText("Confirm Password"), { target: { value: "secure8!" } });
     fireEvent.click(screen.getByRole("button", { name: "Send verification code" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(

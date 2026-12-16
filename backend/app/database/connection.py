@@ -1,6 +1,7 @@
 from collections.abc import Generator
+from contextlib import contextmanager
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import settings
@@ -38,6 +39,63 @@ OWNED_TABLES = (
     "ml_workflows",
 )
 
+# Dedicated PostgreSQL advisory-lock key for the registration-proof schema.
+_REGISTRATION_PROOF_MIGRATION_LOCK_KEY = 824_649_102_091_337_001
+
+
+@contextmanager
+def _registration_proof_migration_transaction(
+    db_engine: Engine,
+) -> Generator[Connection, None, None]:
+    """Serialize proof-schema upgrades while keeping SQLite usable in tests."""
+    with db_engine.connect() as connection:
+        if db_engine.dialect.name == "sqlite":
+            # SQLite has no advisory locks. BEGIN IMMEDIATE obtains the write
+            # reservation before inspecting the schema, serializing startup
+            # migrations across connections to the same database file.
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            try:
+                yield connection
+                connection.commit()
+            except Exception:
+                connection.rollback()
+                raise
+            return
+
+        with connection.begin():
+            if db_engine.dialect.name == "postgresql":
+                connection.execute(
+                    text("SELECT pg_advisory_xact_lock(:lock_key)"),
+                    {"lock_key": _REGISTRATION_PROOF_MIGRATION_LOCK_KEY},
+                )
+            yield connection
+
+
+def _migrate_registration_proof_columns(db_engine: Engine) -> None:
+    # Inspect only after taking the lock; otherwise two processes can both see
+    # a missing column and race to execute the same ALTER TABLE statement.
+    with _registration_proof_migration_transaction(db_engine) as connection:
+        pending_columns = {
+            column["name"]
+            for column in inspect(connection).get_columns("pending_registrations")
+        }
+        if "verified_at" not in pending_columns:
+            connection.execute(text(
+                "ALTER TABLE pending_registrations ADD COLUMN verified_at TIMESTAMP"
+            ))
+        if "verification_token_hash" not in pending_columns:
+            connection.execute(text(
+                "ALTER TABLE pending_registrations ADD COLUMN verification_token_hash VARCHAR(64)"
+            ))
+        if "verification_expires_at" not in pending_columns:
+            connection.execute(text(
+                "ALTER TABLE pending_registrations ADD COLUMN verification_expires_at TIMESTAMP"
+            ))
+        connection.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_pending_registrations_verification_token_hash "
+            "ON pending_registrations (verification_token_hash)"
+        ))
+
 
 def _migrate_ownership_columns(bind: Engine) -> None:
     with bind.begin() as connection:
@@ -66,6 +124,7 @@ def init_db(bind: Engine | None = None) -> None:
     db_engine = bind or engine
     Base.metadata.create_all(bind=db_engine)
     _migrate_ownership_columns(db_engine)
+    _migrate_registration_proof_columns(db_engine)
     migrations = {
         "engagement_score": "INTEGER NOT NULL DEFAULT 50",
         "conversion_probability": "FLOAT",

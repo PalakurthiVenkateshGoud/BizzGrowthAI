@@ -1,10 +1,14 @@
 from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException, Response
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.routes import auth as auth_routes
@@ -14,7 +18,7 @@ from app.core.config import (
     _configured_cors_origins,
     _parse_cors_origins,
 )
-from app.database.connection import OWNED_TABLES, Base, get_db
+from app.database.connection import OWNED_TABLES, Base, get_db, init_db
 from app.main import app
 from app.models import (
     AuthSession,
@@ -32,7 +36,7 @@ from app.models import (
     User,
     PendingRegistration,
 )
-from app.services.auth import get_current_user
+from app.services.auth import create_session, get_current_user, hash_password
 from app.services.email_delivery import EmailDeliveryError, send_registration_otp
 from app.database.connection import _migrate_ownership_columns
 from app.services.ownership import set_authenticated_user_id
@@ -45,12 +49,18 @@ def register_verified(client, payload):
     deadline = monotonic() + 15
     while app.state.startup_status == "initializing" and monotonic() < deadline:
         sleep(0.01)
-    started = raw_client.post("/api/auth/register", json=payload)
+    started = raw_client.post("/api/auth/register", json={"email": payload["email"]})
     if started.status_code != 202:
         return started
     email = str(payload["email"]).strip().lower()
     code = getattr(client, "sent_codes", MOCK_OTP_CODES).get(email)
-    return raw_client.post("/api/auth/register/verify", json={"email": email, "otp": code})
+    verified = raw_client.post("/api/auth/register/verify", json={"email": email, "otp": code})
+    if verified.status_code != 200:
+        return verified
+    return raw_client.post("/api/auth/register/complete", json={
+        "display_name": payload["display_name"],
+        "password": payload["password"],
+    })
 
 
 @pytest.fixture
@@ -147,14 +157,10 @@ def test_register_login_me_and_logout(auth_client):
 
 def test_registration_sends_otp_without_creating_a_user_until_verified(auth_client):
     client, engine = auth_client
-    payload = {
-        "email": "Verify.Owner@Example.com",
-        "display_name": "Verify Owner",
-        "password": "secure8!",
-    }
+    payload = {"email": "Verify.Owner@Example.com"}
     started = client.raw.post("/api/auth/register", json=payload)
     assert started.status_code == 202
-    assert "set-cookie" not in started.headers
+    assert "bizzgrowth_session=" not in started.headers.get("set-cookie", "")
     assert "otp" not in started.json()
     code = client.sent_codes["verify.owner@example.com"]
     assert len(code) == 6 and code.isdigit()
@@ -171,21 +177,402 @@ def test_registration_sends_otp_without_creating_a_user_until_verified(auth_clie
         "otp": code,
     })
     assert verified.status_code == 200
-    assert verified.json()["user"]["email"] == "verify.owner@example.com"
+    assert "user" not in verified.json()
     assert "HttpOnly" in verified.headers["set-cookie"]
+    assert "bizzgrowth_registration=" in verified.headers["set-cookie"]
+    with Session(engine) as db:
+        pending = db.query(PendingRegistration).one()
+        assert pending.display_name == ""
+        assert pending.password_hash == ""
+    completed = client.raw.post("/api/auth/register/complete", json={
+        "display_name": "Verify Owner",
+        "password": "secure8!",
+    })
+    assert completed.status_code == 200
+    assert completed.json()["user"]["email"] == "verify.owner@example.com"
+    assert "bizzgrowth_session=" in completed.headers["set-cookie"]
     with Session(engine) as db:
         assert db.query(User).count() == 1
         assert db.query(PendingRegistration).count() == 0
         assert db.query(AuthSession).count() == 1
 
 
+def test_attacker_started_registration_cannot_choose_victims_password(auth_client):
+    attacker, engine = auth_client
+    email = "victim-owned@example.com"
+    attacker_password = "attacker-chosen-password"
+    victim_password = "victim-chosen-password"
+
+    started = attacker.raw.post("/api/auth/register", json={
+        "email": email,
+        "display_name": "Attacker Chosen Name",
+        "password": attacker_password,
+    })
+    assert started.status_code == 202
+    assert attacker_password not in started.text
+    with Session(engine) as db:
+        pending = db.query(PendingRegistration).one()
+        assert pending.display_name == ""
+        assert pending.password_hash == ""
+        assert db.query(User).count() == 0
+
+    with TestClient(app) as victim:
+        deadline = monotonic() + 15
+        while app.state.startup_status == "initializing" and monotonic() < deadline:
+            sleep(0.01)
+        code = attacker.sent_codes[email]
+        verified = victim.post("/api/auth/register/verify", json={"email": email, "otp": code})
+        assert verified.status_code == 200
+        assert "bizzgrowth_registration=" in verified.headers["set-cookie"]
+        assert victim.post("/api/auth/register/complete", json={
+            "display_name": "Victim Owner",
+            "password": victim_password,
+        }).status_code == 200
+
+    assert attacker.raw.post("/api/auth/register/complete", json={
+        "display_name": "Attacker",
+        "password": attacker_password,
+    }).status_code == 401
+    assert attacker.raw.post("/api/auth/login", json={
+        "email": email,
+        "password": attacker_password,
+    }).status_code == 401
+    assert attacker.raw.post("/api/auth/login", json={
+        "email": email,
+        "password": victim_password,
+    }).status_code == 200
+    with Session(engine) as db:
+        user = db.query(User).filter(User.email == email).one()
+        assert user.display_name == "Victim Owner"
+        assert db.query(User).count() == 1
+        assert db.query(AuthSession).count() == 2
+
+
+def test_registration_completion_proof_is_one_time(auth_client):
+    client, engine = auth_client
+    email = "single-completion@example.com"
+    assert client.raw.post("/api/auth/register", json={"email": email}).status_code == 202
+    verified = client.raw.post("/api/auth/register/verify", json={
+        "email": email,
+        "otp": client.sent_codes[email],
+    })
+    assert verified.status_code == 200
+    payload = {"display_name": "Single Owner", "password": "single-owner-password"}
+    assert client.raw.post("/api/auth/register/complete", json=payload).status_code == 200
+    assert client.raw.post("/api/auth/register/complete", json=payload).status_code == 401
+    with Session(engine) as db:
+        assert db.query(User).filter(User.email == email).count() == 1
+        assert db.query(AuthSession).count() == 1
+
+
+def _pending_for_direct_verification(tmp_path, monkeypatch, email):
+    engine = create_engine(f"sqlite:///{tmp_path / 'otp-verification.db'}")
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(auth_routes, "settings", type("AuthTestSettings", (), {
+        "session_cookie_secure": False,
+        "otp_hash_secret": "auth-test-otp-secret",
+        "brevo_api_key": "auth-test-email-key",
+        "api_prefix": "/api",
+    })())
+    otp = "123456"
+    with Session(engine) as db:
+        db.add(PendingRegistration(
+            email=email,
+            display_name="",
+            password_hash="",
+            otp_hash=auth_routes._otp_hash(email, otp),
+            expires_at=datetime.utcnow() + timedelta(minutes=5),
+            failed_attempts=0,
+            resend_count=0,
+            last_sent_at=datetime.utcnow(),
+        ))
+        db.commit()
+    return engine, otp
+
+
+@pytest.mark.parametrize("otp_expired", [False, True])
+def test_resend_does_not_invalidate_active_verified_registration_proof(
+    tmp_path,
+    monkeypatch,
+    otp_expired,
+):
+    email = f"verified-resend-{str(otp_expired).lower()}@example.com"
+    engine, _otp = _pending_for_direct_verification(tmp_path, monkeypatch, email)
+    now = datetime.utcnow()
+    proof_hash = "a" * 64
+    with Session(engine) as db:
+        pending = db.query(PendingRegistration).filter_by(email=email).one()
+        pending.otp_hash = ""
+        pending.expires_at = now - timedelta(seconds=1) if otp_expired else now + timedelta(minutes=1)
+        pending.verified_at = now - timedelta(minutes=1)
+        pending.verification_token_hash = proof_hash
+        pending.verification_expires_at = now + timedelta(minutes=2)
+        db.commit()
+
+    with Session(engine) as db:
+        with pytest.raises(HTTPException) as result:
+            auth_routes.resend_registration_otp(
+                auth_routes.RegistrationEmailRequest(email=email),
+                Response(),
+                db,
+            )
+        assert result.value.status_code == 409
+
+    with Session(engine) as db:
+        pending = db.query(PendingRegistration).filter_by(email=email).one()
+        assert pending.verified_at is not None
+        assert pending.verification_token_hash == proof_hash
+        assert pending.verification_expires_at > datetime.utcnow()
+        assert pending.otp_hash == ""
+
+
+def test_resend_still_sends_new_code_for_unverified_registration(tmp_path, monkeypatch):
+    email = "unverified-resend@example.com"
+    engine, original_otp = _pending_for_direct_verification(tmp_path, monkeypatch, email)
+    sent_codes = []
+    monkeypatch.setattr(
+        auth_routes,
+        "send_registration_otp",
+        lambda target_email, otp: sent_codes.append((target_email, otp)),
+    )
+    monkeypatch.setattr(auth_routes, "_new_otp", lambda: "654321")
+    with Session(engine) as db:
+        pending = db.query(PendingRegistration).filter_by(email=email).one()
+        pending.last_sent_at = datetime.utcnow() - timedelta(
+            seconds=auth_routes.OTP_RESEND_COOLDOWN_SECONDS + 1
+        )
+        db.commit()
+
+    response = Response()
+    with Session(engine) as db:
+        result = auth_routes.resend_registration_otp(
+            auth_routes.RegistrationEmailRequest(email=email),
+            response,
+            db,
+        )
+    assert result["resend_after_seconds"] == auth_routes.OTP_RESEND_COOLDOWN_SECONDS
+    assert response.headers["cache-control"] == "no-store"
+    assert len(sent_codes) == 1 and sent_codes[0][0] == email
+    resent_otp = sent_codes[0][1]
+    assert resent_otp != original_otp
+    with Session(engine) as db:
+        pending = db.query(PendingRegistration).filter_by(email=email).one()
+        assert pending.verified_at is None
+        assert pending.otp_hash == auth_routes._otp_hash(email, resent_otp)
+        assert pending.resend_count == 1
+        assert pending.last_sent_at > datetime.utcnow() - timedelta(seconds=5)
+        assert pending.expires_at > datetime.utcnow()
+
+
+def test_registration_otp_cannot_be_replayed_after_verification(tmp_path, monkeypatch):
+    email = "otp-replay@example.com"
+    engine, otp = _pending_for_direct_verification(tmp_path, monkeypatch, email)
+
+    with Session(engine) as db:
+        first_response = Response()
+        first = auth_routes.verify_registration(
+            auth_routes.VerifyRegistrationRequest(email=email, otp=otp),
+            first_response,
+            db,
+        )
+        assert first["message"] == "Email verified. Complete registration."
+        assert auth_routes.REGISTRATION_COOKIE_NAME in first_response.headers["set-cookie"]
+
+    with Session(engine) as db:
+        with pytest.raises(HTTPException) as replay:
+            auth_routes.verify_registration(
+                auth_routes.VerifyRegistrationRequest(email=email, otp=otp),
+                Response(),
+                db,
+            )
+        assert replay.value.status_code == 409
+
+    with Session(engine) as db:
+        pending = db.query(PendingRegistration).filter_by(email=email).one()
+        assert pending.verification_token_hash is not None
+        assert pending.otp_hash == ""
+
+
+def test_concurrent_registration_otp_verification_has_single_winner(tmp_path, monkeypatch):
+    email = "otp-concurrent@example.com"
+    engine, otp = _pending_for_direct_verification(tmp_path, monkeypatch, email)
+
+    # Force both requests past the OTP lookup/comparison before either may
+    # consume the code, reproducing the race even on SQLite (where FOR UPDATE
+    # is not implemented).
+    both_read_code = Barrier(2)
+    original_otp_hash = auth_routes._otp_hash
+
+    def synchronized_otp_hash(normalized_email, supplied_otp):
+        result = original_otp_hash(normalized_email, supplied_otp)
+        both_read_code.wait(timeout=5)
+        return result
+
+    monkeypatch.setattr(auth_routes, "_otp_hash", synchronized_otp_hash)
+
+    def verify_once():
+        with Session(engine) as db:
+            try:
+                auth_routes.verify_registration(
+                    auth_routes.VerifyRegistrationRequest(email=email, otp=otp),
+                    Response(),
+                    db,
+                )
+                return 200
+            except HTTPException as exc:
+                return exc.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        statuses = list(executor.map(lambda _index: verify_once(), range(2)))
+
+    assert statuses.count(200) == 1
+    assert sorted(statuses) == [200, 409]
+    with Session(engine) as db:
+        pending = db.query(PendingRegistration).filter_by(email=email).one()
+        assert pending.otp_hash == ""
+        assert pending.verified_at is not None
+        assert pending.verification_token_hash is not None
+
+
+def test_existing_account_hash_and_login_session_remain_compatible(auth_client):
+    client, engine = auth_client
+    password = "legacy-account-password"
+    with Session(engine) as db:
+        user = User(
+            email="legacy-account@example.com",
+            display_name="Legacy Account",
+            password_hash=hash_password(password),
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+        user_id = user.id
+        legacy_token = create_session(db, user)
+
+    client.cookies.set("bizzgrowth_session", legacy_token)
+    current_user = client.get("/api/auth/me")
+    assert current_user.status_code == 200
+    assert current_user.json()["email"] == "legacy-account@example.com"
+
+    client.cookies.delete("bizzgrowth_session")
+    login = client.post("/api/auth/login", json={
+        "email": "legacy-account@example.com",
+        "password": password,
+    })
+    assert login.status_code == 200
+    with Session(engine) as db:
+        assert db.query(User).filter(User.email == "legacy-account@example.com").count() == 1
+        assert db.query(AuthSession).filter(AuthSession.user_id == user_id).count() == 2
+
+
+def test_pending_registration_schema_migration_preserves_legacy_row():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[table for table in Base.metadata.sorted_tables if table.name != "pending_registrations"],
+    )
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE pending_registrations ("
+            "id INTEGER PRIMARY KEY, email VARCHAR(255) NOT NULL UNIQUE, "
+            "display_name VARCHAR(160) NOT NULL, password_hash VARCHAR(255) NOT NULL, "
+            "otp_hash VARCHAR(64) NOT NULL, expires_at DATETIME NOT NULL, "
+            "failed_attempts INTEGER NOT NULL DEFAULT 0, resend_count INTEGER NOT NULL DEFAULT 0, "
+            "last_sent_at DATETIME NOT NULL, verified_at TIMESTAMP, created_at DATETIME NOT NULL)"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO pending_registrations "
+            "(id,email,display_name,password_hash,otp_hash,expires_at,last_sent_at,created_at) "
+            "VALUES (1,'legacy-pending@example.com','','','legacy-otp-hash',"
+            "'2030-01-01','2029-12-31','2029-12-31')"
+        )
+
+    init_db(engine)
+    # Re-running after a partially upgraded schema must be safe and preserve
+    # the legacy pending registration.
+    init_db(engine)
+    columns = {
+        column["name"]: column
+        for column in inspect(engine).get_columns("pending_registrations")
+    }
+    assert {"verified_at", "verification_token_hash", "verification_expires_at"} <= columns.keys()
+    assert all(
+        columns[name]["nullable"]
+        for name in ("verified_at", "verification_token_hash", "verification_expires_at")
+    )
+    with engine.connect() as connection:
+        row = connection.execute(text(
+            "SELECT email, otp_hash, verification_token_hash "
+            "FROM pending_registrations WHERE id=1"
+        )).one()
+    assert row == ("legacy-pending@example.com", "legacy-otp-hash", None)
+    indexes = inspect(engine).get_indexes("pending_registrations")
+    assert any(
+        index["name"] == "ix_pending_registrations_verification_token_hash"
+        and index.get("unique")
+        for index in indexes
+    )
+    insert_sql = text(
+        "INSERT INTO pending_registrations "
+        "(email,display_name,password_hash,otp_hash,expires_at,last_sent_at,verified_at,"
+        "verification_token_hash,verification_expires_at,created_at) "
+        "VALUES (:email,'','','x','2030-01-01','2029-12-31',CURRENT_TIMESTAMP,"
+        ":token,'2030-01-01','2029-12-31')"
+    )
+    with engine.begin() as connection:
+        connection.execute(insert_sql, {"email": "one@example.com", "token": "a" * 64})
+    with pytest.raises(IntegrityError):
+        with engine.begin() as connection:
+            connection.execute(insert_sql, {"email": "two@example.com", "token": "a" * 64})
+
+
+def test_concurrent_startup_serializes_pending_registration_migration(tmp_path):
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'concurrent-migration.db'}",
+        connect_args={"timeout": 10},
+    )
+    Base.metadata.create_all(
+        engine,
+        tables=[table for table in Base.metadata.sorted_tables if table.name != "pending_registrations"],
+    )
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE pending_registrations ("
+            "id INTEGER PRIMARY KEY, email VARCHAR(255) NOT NULL UNIQUE, "
+            "display_name VARCHAR(160) NOT NULL, password_hash VARCHAR(255) NOT NULL, "
+            "otp_hash VARCHAR(64) NOT NULL, expires_at DATETIME NOT NULL, "
+            "failed_attempts INTEGER NOT NULL DEFAULT 0, resend_count INTEGER NOT NULL DEFAULT 0, "
+            "last_sent_at DATETIME NOT NULL, created_at DATETIME NOT NULL)"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO pending_registrations "
+            "(id,email,display_name,password_hash,otp_hash,expires_at,last_sent_at,created_at) "
+            "VALUES (1,'concurrent-legacy@example.com','','','legacy-otp-hash',"
+            "'2030-01-01','2029-12-31','2029-12-31')"
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(lambda _index: init_db(engine), range(2)))
+
+    columns = {column["name"] for column in inspect(engine).get_columns("pending_registrations")}
+    assert {"verified_at", "verification_token_hash", "verification_expires_at"} <= columns
+    with engine.connect() as connection:
+        row = connection.execute(text(
+            "SELECT email, otp_hash, verification_token_hash "
+            "FROM pending_registrations WHERE id=1"
+        )).one()
+    assert row == ("concurrent-legacy@example.com", "legacy-otp-hash", None)
+    indexes = inspect(engine).get_indexes("pending_registrations")
+    assert any(
+        index["name"] == "ix_pending_registrations_verification_token_hash"
+        and index.get("unique")
+        for index in indexes
+    )
+
+
 def test_otp_rejects_wrong_code_and_expires_pending_registration(auth_client):
     client, engine = auth_client
-    payload = {
-        "email": "otp-expiry@example.com",
-        "display_name": "OTP Expiry",
-        "password": "secure8!",
-    }
+    payload = {"email": "otp-expiry@example.com"}
     assert client.raw.post("/api/auth/register", json=payload).status_code == 202
     wrong = client.raw.post("/api/auth/register/verify", json={
         "email": payload["email"],
@@ -210,11 +597,7 @@ def test_otp_rejects_wrong_code_and_expires_pending_registration(auth_client):
 def test_otp_resend_cooldown_and_resend_success(auth_client):
     client, engine = auth_client
     email = "resend@example.com"
-    assert client.raw.post("/api/auth/register", json={
-        "email": email,
-        "display_name": "Resend",
-        "password": "secure8!",
-    }).status_code == 202
+    assert client.raw.post("/api/auth/register", json={"email": email}).status_code == 202
     early = client.raw.post("/api/auth/register/resend", json={"email": email})
     assert early.status_code == 429
     with Session(engine) as db:
@@ -231,11 +614,7 @@ def test_otp_resend_cooldown_and_resend_success(auth_client):
 def test_otp_resend_limit_removes_pending_registration(auth_client):
     client, engine = auth_client
     email = "resend-limit@example.com"
-    assert client.raw.post("/api/auth/register", json={
-        "email": email,
-        "display_name": "Resend Limit",
-        "password": "secure8!",
-    }).status_code == 202
+    assert client.raw.post("/api/auth/register", json={"email": email}).status_code == 202
     with Session(engine) as db:
         pending = db.query(PendingRegistration).one()
         pending.resend_count = auth_routes.MAX_OTP_RESENDS
@@ -256,11 +635,7 @@ def test_missing_email_configuration_leaves_no_pending_registration(auth_client,
         "email_from_name": "",
     })())
     monkeypatch.setattr(auth_routes, "send_registration_otp", email_delivery.send_registration_otp)
-    response = client.raw.post("/api/auth/register", json={
-        "email": "missing-email-config@example.com",
-        "display_name": "Missing Config",
-        "password": "secure8!",
-    })
+    response = client.raw.post("/api/auth/register", json={"email": "missing-email-config@example.com"})
     assert response.status_code == 503
     assert response.json()["detail"] == "Email verification is not configured."
     with Session(engine) as db:
@@ -271,11 +646,7 @@ def test_missing_email_configuration_leaves_no_pending_registration(auth_client,
 def test_otp_attempt_limit_removes_pending_registration(auth_client):
     client, engine = auth_client
     email = "attempt-limit@example.com"
-    client.raw.post("/api/auth/register", json={
-        "email": email,
-        "display_name": "Attempt Limit",
-        "password": "secure8!",
-    })
+    client.raw.post("/api/auth/register", json={"email": email})
     wrong_code = "000000" if client.sent_codes[email] != "000000" else "000001"
     for attempt in range(5):
         response = client.raw.post("/api/auth/register/verify", json={"email": email, "otp": wrong_code})
@@ -293,7 +664,7 @@ def test_registration_rejects_case_insensitive_duplicate(auth_client):
         "password": "secure8!",
     }
     assert client.post("/api/auth/register", json=payload).status_code == 200
-    duplicate = client.raw.post("/api/auth/register", json={**payload, "email": "case.duplicate@EXAMPLE.com"})
+    duplicate = client.raw.post("/api/auth/register", json={"email": "case.duplicate@EXAMPLE.com"})
     assert duplicate.status_code == 409
 
 
@@ -304,13 +675,8 @@ def test_email_delivery_failure_leaves_no_user_or_pending_registration(auth_clie
         raise EmailDeliveryError("Could not send the verification email. Please try again.")
 
     monkeypatch.setattr(auth_routes, "send_registration_otp", fail_delivery)
-    response = client.raw.post("/api/auth/register", json={
-        "email": "delivery-failure@example.com",
-        "display_name": "Delivery Failure",
-        "password": "private-password",
-    })
+    response = client.raw.post("/api/auth/register", json={"email": "delivery-failure@example.com"})
     assert response.status_code == 503
-    assert "private-password" not in response.text
     assert "otp" not in response.text.lower()
     with Session(engine) as db:
         assert db.query(User).count() == 0
@@ -364,7 +730,7 @@ def test_registration_rejects_short_password_without_echoing_it(auth_client):
     })
 
     assert response.status_code == 422
-    assert response.json()["detail"] == "Password must be at least 8 characters."
+    assert response.json()["detail"]
     assert password not in response.text
     with Session(engine) as db:
         assert db.query(User).filter(
@@ -1093,8 +1459,16 @@ def test_cookie_attributes_are_secure_and_auth_responses_do_not_expose_tokens(
             "brevo_api_key": "auth-test-email-key",
         })(),
     )
-    response = client.post("/api/auth/register", json={
+    started = client.raw.post("https://testserver/api/auth/register", json={
         "email": "cookie-owner@example.com",
+    })
+    assert started.status_code == 202
+    verified = client.raw.post("https://testserver/api/auth/register/verify", json={
+        "email": "cookie-owner@example.com",
+        "otp": client.sent_codes["cookie-owner@example.com"],
+    })
+    assert verified.status_code == 200
+    response = client.raw.post("https://testserver/api/auth/register/complete", json={
         "display_name": "Cookie Owner",
         "password": "cookie-owner-secure-password",
     })

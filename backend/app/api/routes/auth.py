@@ -6,8 +6,8 @@ import time
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from sqlalchemy import func
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -33,14 +33,16 @@ OTP_LIFETIME_MINUTES = 5
 OTP_RESEND_COOLDOWN_SECONDS = 60
 MAX_OTP_ATTEMPTS = 5
 MAX_OTP_RESENDS = 5
+REGISTRATION_PROOF_LIFETIME_SECONDS = 5 * 60
+REGISTRATION_COOKIE_NAME = "bizzgrowth_registration"
 
 
 class RegisterRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # Older clients may still send credentials here; ignore them rather than
+    # persisting or echoing values supplied before email ownership is proven.
+    model_config = ConfigDict(extra="ignore")
 
     email: EmailStr
-    display_name: str = Field(min_length=1, max_length=160)
-    password: str
 
 
 class LoginRequest(BaseModel):
@@ -58,6 +60,21 @@ class RegistrationEmailRequest(BaseModel):
 
 class VerifyRegistrationRequest(RegistrationEmailRequest):
     otp: str = Field(pattern=r"^\d{6}$")
+
+
+class CompleteRegistrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str = Field(min_length=1, max_length=160)
+    password: str
+
+    @field_validator("display_name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Full name is required.")
+        return cleaned
 
 
 class AuthUserResponse(BaseModel):
@@ -84,6 +101,34 @@ def _set_session_cookie(response: Response, token: str) -> None:
         max_age=SESSION_LIFETIME_HOURS * 60 * 60,
     )
     response.headers["Cache-Control"] = "no-store"
+
+
+def _registration_cookie_path() -> str:
+    api_prefix = getattr(settings, "api_prefix", "/api")
+    return f"{api_prefix.rstrip('/')}/auth/register"
+
+
+def _set_registration_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        REGISTRATION_COOKIE_NAME,
+        token,
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="none",
+        path=_registration_cookie_path(),
+        max_age=REGISTRATION_PROOF_LIFETIME_SECONDS,
+    )
+    response.headers["Cache-Control"] = "no-store"
+
+
+def _clear_registration_cookie(response: Response) -> None:
+    response.delete_cookie(
+        REGISTRATION_COOKIE_NAME,
+        httponly=True,
+        secure=settings.session_cookie_secure,
+        samesite="none",
+        path=_registration_cookie_path(),
+    )
 
 
 def _check_login_rate_limit(email: str) -> None:
@@ -125,20 +170,18 @@ def register(
     db: Session = Depends(get_db),
 ) -> dict[str, int | str]:
     email = normalize_email(str(payload.email))
-    display_name = payload.display_name.strip()
-    if not display_name:
-        raise HTTPException(status_code=422, detail="Full name is required.")
-    if len(payload.password) < 8:
-        raise HTTPException(status_code=422, detail="Password must be at least 8 characters.")
-    if len(payload.password) > 128:
-        raise HTTPException(status_code=422, detail="Password must be no more than 128 characters.")
     if db.query(User).filter(func.lower(User.email) == email).first() is not None:
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
     previous_pending = db.query(PendingRegistration).filter(
         PendingRegistration.email == email
     ).with_for_update().first()
     if previous_pending is not None:
-        if previous_pending.expires_at > datetime.utcnow():
+        pending_expiry = (
+            previous_pending.verification_expires_at
+            if previous_pending.verified_at is not None
+            else previous_pending.expires_at
+        )
+        if pending_expiry is not None and pending_expiry > datetime.utcnow():
             remaining = max(
                 0,
                 OTP_RESEND_COOLDOWN_SECONDS
@@ -151,19 +194,25 @@ def register(
             }
         db.delete(previous_pending)
         db.flush()
-    db.query(PendingRegistration).filter(
-        PendingRegistration.expires_at <= datetime.utcnow()
-    ).delete(synchronize_session=False)
-    try:
-        password_hash = hash_password(payload.password)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    cleanup_now = datetime.utcnow()
+    db.query(PendingRegistration).filter(or_(
+        and_(
+            PendingRegistration.verified_at.is_(None),
+            PendingRegistration.expires_at <= cleanup_now,
+        ),
+        and_(
+            PendingRegistration.verified_at.is_not(None),
+            PendingRegistration.verification_expires_at <= cleanup_now,
+        ),
+    )).delete(synchronize_session=False)
     try:
         otp = _new_otp()
         pending = PendingRegistration(
             email=email,
-            display_name=display_name,
-            password_hash=password_hash,
+            # Existing columns remain for compatibility; credentials are populated
+            # only after the email address has been verified.
+            display_name="",
+            password_hash="",
             otp_hash=_otp_hash(email, otp),
             expires_at=datetime.utcnow() + timedelta(minutes=OTP_LIFETIME_MINUTES),
             failed_attempts=0,
@@ -203,6 +252,21 @@ def resend_registration_otp(
     if pending is None:
         raise HTTPException(status_code=404, detail="No pending registration was found. Start again.")
     now = datetime.utcnow()
+    if pending.verified_at is not None:
+        if (
+            pending.verification_expires_at is None
+            or pending.verification_expires_at > now
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Email already verified. Complete registration in the verifying browser.",
+            )
+        db.delete(pending)
+        db.commit()
+        raise HTTPException(
+            status_code=410,
+            detail="Registration verification expired. Start registration again.",
+        )
     if pending.expires_at <= now:
         db.delete(pending)
         db.commit()
@@ -233,18 +297,22 @@ def resend_registration_otp(
     return {"message": "A new verification code was sent.", "resend_after_seconds": OTP_RESEND_COOLDOWN_SECONDS}
 
 
-@router.post("/auth/register/verify", response_model=AuthResponse)
+@router.post("/auth/register/verify")
 def verify_registration(
     payload: VerifyRegistrationRequest,
     response: Response,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-) -> AuthResponse:
+) -> dict[str, str]:
     email = normalize_email(str(payload.email))
     pending = db.query(PendingRegistration).filter(PendingRegistration.email == email).with_for_update().first()
     if pending is None:
         raise HTTPException(status_code=404, detail="No pending registration was found. Start again.")
     now = datetime.utcnow()
+    if pending.verified_at is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Email already verified. Complete registration in the verifying browser.",
+        )
     if pending.expires_at <= now:
         db.delete(pending)
         db.commit()
@@ -267,10 +335,85 @@ def verify_registration(
         db.delete(pending)
         db.commit()
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    proof_token = secrets.token_urlsafe(32)
+    proof_hash = hashlib.sha256(proof_token.encode("utf-8")).hexdigest()
+    proof_expires_at = now + timedelta(seconds=REGISTRATION_PROOF_LIFETIME_SECONDS)
+    # Consume the OTP and create its proof in one conditional write. The row
+    # lock serializes this on databases that support it; the predicates also
+    # make concurrent verification single-winner on SQLite and other engines.
+    consumed = db.execute(
+        update(PendingRegistration)
+        .where(
+            PendingRegistration.id == pending.id,
+            PendingRegistration.otp_hash == pending.otp_hash,
+            PendingRegistration.verified_at.is_(None),
+            PendingRegistration.expires_at > now,
+            PendingRegistration.failed_attempts < MAX_OTP_ATTEMPTS,
+        )
+        .values(
+            otp_hash="",
+            verified_at=now,
+            verification_token_hash=proof_hash,
+            verification_expires_at=proof_expires_at,
+            # Discard credentials held by rows created by the legacy flow.
+            display_name="",
+            password_hash="",
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if consumed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Email verification was already completed. Continue in the verifying browser.",
+        )
+    db.commit()
+    _set_registration_cookie(response, proof_token)
+    return {"message": "Email verified. Complete registration."}
+
+
+@router.post("/auth/register/complete", response_model=AuthResponse)
+def complete_registration(
+    payload: CompleteRegistrationRequest,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    if len(payload.password) < 8:
+        raise HTTPException(status_code=422, detail="Password must be at least 8 characters.")
+    if len(payload.password) > 128:
+        raise HTTPException(status_code=422, detail="Password must be no more than 128 characters.")
+    proof_token = request.cookies.get(REGISTRATION_COOKIE_NAME)
+    if not proof_token:
+        raise HTTPException(status_code=401, detail="Verify your email before completing registration.")
+    proof_hash = hashlib.sha256(proof_token.encode("utf-8")).hexdigest()
+    pending = db.query(PendingRegistration).filter(
+        PendingRegistration.verification_token_hash == proof_hash,
+    ).with_for_update().first()
+    now = datetime.utcnow()
+    if (
+        pending is None
+        or pending.verified_at is None
+        or pending.verification_expires_at is None
+        or pending.verification_expires_at <= now
+    ):
+        _clear_registration_cookie(response)
+        raise HTTPException(status_code=410, detail="Email verification expired. Start registration again.")
+    email = pending.email
+    if db.query(User).filter(func.lower(User.email) == email).first() is not None:
+        db.delete(pending)
+        db.commit()
+        _clear_registration_cookie(response)
+        raise HTTPException(status_code=409, detail="An account with this email already exists.")
+    try:
+        password_hash = hash_password(payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     user = User(
-        email=pending.email,
-        display_name=pending.display_name,
-        password_hash=pending.password_hash,
+        email=email,
+        display_name=payload.display_name,
+        password_hash=password_hash,
         is_active=True,
     )
     try:
@@ -281,7 +424,9 @@ def verify_registration(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        _clear_registration_cookie(response)
         raise HTTPException(status_code=409, detail="An account with this email already exists.") from exc
+    _clear_registration_cookie(response)
     _set_session_cookie(response, token)
     background_tasks.add_task(_seed_registered_user_demo_data, user.id, db.get_bind())
     return AuthResponse(user=AuthUserResponse.model_validate(user))

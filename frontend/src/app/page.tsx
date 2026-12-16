@@ -4963,7 +4963,7 @@ function LoginScreen({
   type AuthField = "displayName" | "email" | "password" | "confirmPassword" | "otp";
   type AuthFieldErrors = Partial<Record<AuthField, string>>;
   const [mode, setMode] = useState<"login" | "register">("register");
-  const [registrationStep, setRegistrationStep] = useState<"details" | "otp">("details");
+  const [registrationStep, setRegistrationStep] = useState<"email" | "otp" | "details">("email");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -4990,20 +4990,27 @@ function LoginScreen({
     if (mode === "register" && registrationStep === "details" && !displayName.trim()) {
       errors.displayName = "Enter your full name.";
     }
+    if (mode === "register" && registrationStep === "email") {
+      if (!email.trim()) errors.email = "Enter your email address.";
+      else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+        errors.email = "Enter a valid email address.";
+      }
+      return errors;
+    }
     if (mode === "register" && registrationStep === "otp") {
       if (!/^\d{6}$/.test(otp)) errors.otp = "Enter the 6-digit code from your email.";
       return errors;
     }
-    if (!email.trim()) {
+    if ((mode === "login" || registrationStep === "email") && !email.trim()) {
       errors.email = "Enter your email address.";
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    } else if ((mode === "login" || registrationStep === "email") && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       errors.email = "Enter a valid email address.";
     }
-    if (!password) {
+    if ((mode === "login" || registrationStep === "details") && !password) {
       errors.password = "Enter your password.";
-    } else if (mode === "register" && password.length < 8) {
+    } else if (mode === "register" && registrationStep === "details" && password.length < 8) {
       errors.password = "Use at least 8 characters.";
-    } else if (password.length > 128) {
+    } else if ((mode === "login" || registrationStep === "details") && password.length > 128) {
       errors.password = "Password must be 128 characters or fewer.";
     }
     if (mode === "register" && registrationStep === "details") {
@@ -5076,11 +5083,7 @@ function LoginScreen({
   async function startRegistration() {
     const result = await apiRequest<{ resend_after_seconds: number }>("/auth/register", {
       method: "POST",
-      body: JSON.stringify({
-        email: email.trim(),
-        display_name: displayName.trim(),
-        password,
-      }),
+      body: JSON.stringify({ email: email.trim() }),
     });
     setOtp("");
     setRegistrationStep("otp");
@@ -5091,6 +5094,16 @@ function LoginScreen({
     await apiRequest("/auth/register/verify", {
       method: "POST",
       body: JSON.stringify({ email: email.trim(), otp }),
+    });
+    setRegistrationStep("details");
+    setOtp("");
+    setFieldErrors({});
+  }
+
+  async function completeRegistration() {
+    await apiRequest("/auth/register/complete", {
+      method: "POST",
+      body: JSON.stringify({ display_name: displayName.trim(), password }),
     });
     registrationVerified.current = true;
     await verifySession(false);
@@ -5112,8 +5125,9 @@ function LoginScreen({
     setSubmitting(true);
     try {
       if (mode === "register") {
-        if (registrationStep === "details") await startRegistration();
-        else await verifyRegistration();
+        if (registrationStep === "email") await startRegistration();
+        else if (registrationStep === "otp") await verifyRegistration();
+        else await completeRegistration();
       } else {
         await apiRequest("/auth/login", {
           method: "POST",
@@ -5162,8 +5176,9 @@ function LoginScreen({
         await verifySession(true);
         return;
       }
-      if (registrationStep === "details") await startRegistration();
-      else await verifyRegistration();
+      if (registrationStep === "email") await startRegistration();
+      else if (registrationStep === "otp") await verifyRegistration();
+      else await completeRegistration();
       return;
     }
     await apiRequest("/auth/login", {
@@ -5182,7 +5197,7 @@ function LoginScreen({
     setRetryMode(null);
     setPasswordVisible(false);
     setConfirmationVisible(false);
-    setRegistrationStep("details");
+    setRegistrationStep("email");
     registrationVerified.current = false;
     setOtp("");
     setResendSeconds(0);
@@ -5256,14 +5271,16 @@ function LoginScreen({
                 {mode === "register" ? <Sparkles size={18} /> : <LockKeyhole size={18} />}
               </span>
               <h1 id="auth-title">
-                {mode === "login" ? "Welcome Back!" : registrationStep === "otp" ? "Verify your email" : "New Here?"}
+                {mode === "login" ? "Welcome Back!" : registrationStep === "otp" ? "Verify your email" : registrationStep === "details" ? "Create your account" : "New Here?"}
               </h1>
               <p>
                 {mode === "login"
                   ? "Sign in to continue growing your business."
                   : registrationStep === "otp"
                     ? `Enter the 6-digit code we sent to ${email.trim()}.`
-                    : "Create your account and start growing your business with BizzGrowthAI."}
+                    : registrationStep === "details"
+                      ? `Email verified for ${email.trim()}. Choose your account details to continue.`
+                      : "Enter your email to receive a verification code."}
               </p>
             </div>
 
@@ -5292,7 +5309,7 @@ function LoginScreen({
               </div>
             )}
 
-            {(mode === "login" || registrationStep === "details") && <div className="auth-field">
+            {(mode === "login" || registrationStep === "email") && <div className="auth-field">
               <label htmlFor="auth-email">Email Address</label>
               <div className={`auth-input-wrap ${fieldErrors.email ? "has-error" : ""}`}>
                 <Mail size={17} aria-hidden="true" />
@@ -5431,7 +5448,7 @@ function LoginScreen({
                   className="auth-retry auth-back"
                   type="button"
                   onClick={() => {
-                    setRegistrationStep("details");
+                    setRegistrationStep("email");
                     setFormError("");
                     setOtp("");
                   }}
@@ -5450,8 +5467,8 @@ function LoginScreen({
             )}
             <button className="primary-button auth-submit" type="submit" disabled={submitting}>
               {submitting
-                ? <><span className="button-spinner" aria-hidden="true" />{mode === "login" ? "Signing in…" : registrationStep === "otp" ? "Verifying…" : "Sending code…"}</>
-                : <>{mode === "login" ? "Login" : registrationStep === "otp" ? "Verify email" : "Send verification code"}<ArrowRight size={17} aria-hidden="true" /></>}
+                ? <><span className="button-spinner" aria-hidden="true" />{mode === "login" ? "Signing in…" : registrationStep === "email" ? "Sending code…" : registrationStep === "otp" ? "Verifying…" : "Creating account…"}</>
+                : <>{mode === "login" ? "Login" : registrationStep === "email" ? "Send verification code" : registrationStep === "otp" ? "Verify email" : "Create account"}<ArrowRight size={17} aria-hidden="true" /></>}
             </button>
             {retryMode && (
               <button

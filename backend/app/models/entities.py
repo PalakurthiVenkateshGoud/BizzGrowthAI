@@ -330,6 +330,11 @@ class PendingRegistration(Base):
     failed_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     resend_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    verification_token_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, unique=True, index=True
+    )
+    verification_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
 
