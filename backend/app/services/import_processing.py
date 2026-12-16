@@ -975,7 +975,9 @@ def validate_and_normalize_rows(
     headers: Iterable[object],
     rows: Iterable[tuple[int, dict[str, object]]],
     dataset_version_id: int | None = None,
+    column_mapping: dict[str, str] | None = None,
 ) -> ImportPreviewReport:
+    headers = list(headers)
     rows = list(rows)
     if category == "business_dataset":
         return _normalize_business_dataset_rows(
@@ -984,6 +986,32 @@ def validate_and_normalize_rows(
             rows=rows,
         )
     mapped, unmapped, missing = detect_and_map_columns(headers, category=category)
+    if column_mapping is not None:
+        known_headers = {header for header in headers if isinstance(header, str)}
+        invalid = {
+            (field, source)
+            for field, source in column_mapping.items()
+            if field not in FIELD_ALIASES[category]
+            or (source and source not in known_headers)
+        }
+        if invalid:
+            raise ValueError("Column mapping contains an unknown field or source column.")
+        selected = {
+            field: source
+            for field, source in column_mapping.items()
+            if source
+        }
+        if len(set(selected.values())) != len(selected):
+            raise ValueError("A source column can only map to one target field.")
+        mapped = selected
+        unmapped = tuple(
+            header
+            for header in headers
+            if isinstance(header, str) and header not in mapped.values()
+        )
+        missing = tuple(
+            field for field in REQUIRED_FIELDS[category] if field not in mapped
+        )
     results: list[ImportRowResult] = []
     seen: dict[str, int] = {}
 

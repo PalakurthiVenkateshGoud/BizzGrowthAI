@@ -74,70 +74,13 @@ def test_requests_receive_retryable_status_while_database_initializes(monkeypatc
         assert initialization_finished.wait(timeout=1)
 
 
-def test_database_session_closes_after_successful_initialization(monkeypatch):
-    class FakeQuery:
-        def order_by(self, *_args):
-            return self
+def test_startup_does_not_train_a_shared_lead_model(monkeypatch):
+    class ForbiddenModel:
+        def train(self, _db):
+            raise AssertionError("Startup must not train across users.")
 
-        def all(self):
-            return []
-
-    class FakeSession:
-        closed = False
-
-        def query(self, *_args):
-            return FakeQuery()
-
-        def commit(self):
-            pass
-
-        def rollback(self):
-            raise AssertionError("Successful initialization should not roll back.")
-
-        def close(self):
-            self.closed = True
-
-    session = FakeSession()
-    monkeypatch.setattr(main, "SessionLocal", lambda: session)
-    monkeypatch.setattr(main, "seed_database", lambda _db: None)
-    monkeypatch.setattr(
-        main.lead_scoring_model,
-        "train",
-        lambda _db: {"model_ready": False},
-    )
-
+    monkeypatch.setattr(main, "lead_scoring_model", ForbiddenModel(), raising=False)
     main._initialize_application()
-
-    assert session.closed
-
-
-def test_database_session_closes_after_initialization_failure(monkeypatch):
-    class FakeSession:
-        closed = False
-        rolled_back = False
-
-        def rollback(self):
-            self.rolled_back = True
-
-        def close(self):
-            self.closed = True
-
-    session = FakeSession()
-    monkeypatch.setattr(main, "SessionLocal", lambda: session)
-
-    def fail_seed(_db):
-        raise RuntimeError("seed failed")
-
-    monkeypatch.setattr(main, "seed_database", fail_seed)
-    try:
-        main._initialize_application()
-    except RuntimeError as error:
-        assert str(error) == "seed failed"
-    else:
-        raise AssertionError("Initialization failure should propagate to the worker.")
-
-    assert session.rolled_back
-    assert session.closed
 
 
 def test_initialization_failure_does_not_prevent_lifespan_startup(monkeypatch):

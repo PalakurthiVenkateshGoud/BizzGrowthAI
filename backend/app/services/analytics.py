@@ -2,12 +2,14 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.models import (
     Campaign,
+    BusinessDataset,
     Customer,
+    DatasetVersion,
     FollowUp,
     Lead,
     Product,
@@ -103,6 +105,17 @@ def _apply_range(query, column, date_range: AnalyticsDateRange):
 def _apply_dataset_scope(query, model, dataset_version_id: int | None):
     if dataset_version_id is not None and hasattr(model, "dataset_version_id"):
         query = query.filter(model.dataset_version_id == dataset_version_id)
+    if hasattr(model, "dataset_version_id"):
+        demo_dataset = (
+            select(DatasetVersion.id)
+            .join(BusinessDataset, BusinessDataset.id == DatasetVersion.dataset_id)
+            .where(
+                DatasetVersion.id == model.dataset_version_id,
+                BusinessDataset.is_demo.is_(True),
+            )
+            .exists()
+        )
+        query = query.filter(~demo_dataset)
     return query
 
 

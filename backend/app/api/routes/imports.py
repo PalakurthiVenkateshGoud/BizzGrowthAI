@@ -22,7 +22,12 @@ from app.models import (
     Transaction,
     UploadedFile,
 )
-from app.schemas.imports import ImportConfirmResponse, ImportPreviewResponse, ImportSourceRowResponse
+from app.schemas.imports import (
+    ImportConfirmResponse,
+    ImportMappingRequest,
+    ImportPreviewResponse,
+    ImportSourceRowResponse,
+)
 from app.services.import_files import (
     ImportFileError,
     MAX_FILE_BYTES_EXACT,
@@ -288,7 +293,6 @@ async def preview_import(
             raw_json=json.dumps(result.raw, ensure_ascii=False),
             normalized_json=json.dumps(result.normalized, ensure_ascii=False) if result.normalized else None,
             target_table=result.category if result.normalized else None,
-            target_record_id=None,
             status="validated" if result.normalized and not duplicate_kind else ("rejected" if result.errors else "skipped"),
             error_json=json.dumps({
                 "errors": list(result.errors),
@@ -296,6 +300,7 @@ async def preview_import(
                 "transformations": list(result.transformations),
                 "duplicate_kind": duplicate_kind,
             }),
+            target_record_id=result.duplicate_target_id,
         )
         db.add(source_row)
 
@@ -307,6 +312,96 @@ async def preview_import(
         raise HTTPException(status_code=409, detail="Could not create the import preview.") from None
 
     return _existing_preview(batch, db=db, idempotency_key=client_key)
+
+
+@router.patch("/imports/{batch_id}/mapping", response_model=ImportPreviewResponse)
+def update_import_mapping(
+    batch_id: int,
+    payload: ImportMappingRequest,
+    db: Session = Depends(get_db),
+) -> ImportPreviewResponse:
+    batch = db.get(ImportBatch, batch_id)
+    if batch is None:
+        raise HTTPException(status_code=404, detail="Import batch not found.")
+    if batch.status != "validated":
+        raise HTTPException(status_code=409, detail="Only a validated preview can be remapped.")
+    summary = _json_dict(batch.summary_json)
+    category = summary.get("category")
+    if category == "business_dataset":
+        raise HTTPException(
+            status_code=422,
+            detail="Complete dataset imports use record-type specific mappings.",
+        )
+    if category not in {
+        "leads", "customers", "products", "transactions", "campaigns", "follow_ups",
+    }:
+        raise HTTPException(status_code=409, detail="Import category is unavailable.")
+
+    source_rows = (
+        db.query(SourceRow)
+        .filter(SourceRow.import_batch_id == batch.id)
+        .order_by(SourceRow.source_row_number.asc())
+        .all()
+    )
+    raw_rows = [
+        (record.source_row_number, json.loads(record.raw_json))
+        for record in source_rows
+    ]
+    headers = list(raw_rows[0][1]) if raw_rows else []
+    try:
+        report = validate_and_normalize_rows(
+            db=db,
+            category=category,
+            headers=headers,
+            rows=raw_rows,
+            dataset_version_id=batch.dataset_version_id,
+            column_mapping=payload.mapped_columns,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    for record, result in zip(source_rows, report.row_results, strict=True):
+        record.normalized_json = (
+            json.dumps(result.normalized, ensure_ascii=False)
+            if result.normalized else None
+        )
+        record.target_table = result.category if result.normalized else None
+        record.target_record_id = result.duplicate_target_id
+        record.status = (
+            "validated" if result.normalized and not result.duplicate_kind
+            else "rejected" if result.errors
+            else "skipped"
+        )
+        record.error_json = json.dumps({
+            "errors": list(result.errors),
+            "warnings": list(result.warnings),
+            "transformations": list(result.transformations),
+            "duplicate_kind": result.duplicate_kind,
+        })
+
+    expected_effects = {
+        "create": report.valid_row_count - report.duplicate_row_count,
+        "reject": report.invalid_row_count,
+        "duplicate": report.duplicate_row_count,
+    }
+    summary.update({
+        "mapped_columns": report.mapped_columns,
+        "unmapped_columns": list(report.unmapped_columns),
+        "missing_required_columns": list(report.missing_required_columns),
+        "valid_row_count": report.valid_row_count,
+        "invalid_row_count": report.invalid_row_count,
+        "duplicate_row_count": report.duplicate_row_count,
+        "expected_effects": expected_effects,
+    })
+    batch.summary_json = json.dumps(summary, ensure_ascii=False)
+    db.commit()
+    db.refresh(batch)
+    supplied_key = payload.model_dump().get("idempotency_key")
+    return _existing_preview(
+        batch,
+        db=db,
+        idempotency_key=supplied_key or batch.idempotency_key,
+    )
 
 
 @router.post("/imports/{batch_id}/confirm", response_model=ImportConfirmResponse)

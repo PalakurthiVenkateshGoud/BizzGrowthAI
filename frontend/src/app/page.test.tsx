@@ -909,7 +909,9 @@ describe("Phase 11 Data screen", () => {
     fireEvent.click(dataNavigation);
 
     await screen.findByRole("option", { name: "Imported Dataset · Active" });
-    fireEvent.click(await screen.findByRole("button", { name: "Train and evaluate" }));
+    const trainButton = await screen.findByRole("button", { name: "Train and evaluate" });
+    await waitFor(() => expect(trainButton).toBeEnabled());
+    fireEvent.click(trainButton);
 
     await waitFor(() => {
       expect(captured).toContainEqual({
@@ -1241,6 +1243,35 @@ describe("Phase 11 Data screen", () => {
     expect(capturedPreviewUrl?.searchParams.get("category")).toBe("transactions");
     expect(capturedPreviewUrl?.searchParams.get("append_to_active")).toBe("true");
   });
+
+  it("offers optional sample files and confirms owner sample-data removal", async () => {
+    const requests: Array<{ path: string; method: string }> = [];
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      requests.push({ path, method: init?.method ?? "GET" });
+      if (path === "/datasets") return jsonResponse([]);
+      if (path === "/seed/status") return jsonResponse({ counts: { leads: 1, datasets: 0 } });
+      if (path === "/seed/sample-data" && init?.method === "DELETE") {
+        return jsonResponse({ status: "removed", deleted_counts: { leads: 1 } });
+      }
+      return jsonResponse({ detail: "Unexpected request" }, 404);
+    }));
+
+    render(<DataScreen
+      showToast={vi.fn()}
+      modelStatus={null}
+      training={false}
+      onTrain={vi.fn(async () => true)}
+    />);
+
+    expect(await screen.findByRole("link", { name: "CSV" })).toHaveAttribute("href", "/samples/sample-leads.csv");
+    expect(screen.getByRole("link", { name: "XLSX" })).toHaveAttribute("href", "/samples/sample-leads.xlsx");
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Sample Data" }));
+    await waitFor(() => expect(requests).toContainEqual({ path: "/seed/sample-data", method: "DELETE" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("Today analytics dashboard", () => {
@@ -1351,40 +1382,38 @@ describe("Today analytics dashboard", () => {
     expect(screen.getByText("Website")).toBeInTheDocument();
   });
 
-  it("renders the seeded demo dashboard values from persisted analytics", async () => {
+  it("shows empty states when sample dataset metrics are excluded", async () => {
     const recentSnapshot = makeAnalyticsSnapshot({
       leads: {
         ...makeAnalyticsSnapshot().leads,
-        status_distribution: [{ value: "new", count: 325 }],
+        scope: { status: "insufficient_data", total: 0 },
+        status_distribution: [],
+        source_distribution: [],
+        conversion_outcome: {
+          converted: 0,
+          lost: 0,
+          denominator: 0,
+          conversion_rate_percent: null,
+          status: "insufficient_data",
+        },
       },
     });
     const allTimeSnapshot = makeAnalyticsSnapshot({
       leads: {
         ...makeAnalyticsSnapshot().leads,
-        scope: { status: "ready", total: 15045 },
+        scope: { status: "insufficient_data", total: 0 },
+        status_distribution: [],
+        source_distribution: [],
         conversion_outcome: {
-          converted: 4005,
-          lost: 6005,
-          denominator: 10010,
-          conversion_rate_percent: 40.00999,
-          status: "ready",
+          converted: 0,
+          lost: 0,
+          denominator: 0,
+          conversion_rate_percent: null,
+          status: "insufficient_data",
         },
       },
-      all_time_customers: { status: "ready", total: 8420 },
-      revenue: {
-        scope: { status: "ready", total: 54 },
-        currency: "USD",
-        gross_sales: 43200,
-        refunds: 2691,
-        net_sales: 40509,
-        currency_breakdown: [{
-          currency: "USD",
-          gross_sales: 43200,
-          refunds: 2691,
-          net_sales: 40509,
-          transaction_count: 54,
-        }],
-      },
+      all_time_customers: { status: "insufficient_data", total: 0 },
+      customers: { scope: { status: "insufficient_data", total: 0 }, segment_distribution: [] },
     });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
@@ -1395,12 +1424,11 @@ describe("Today analytics dashboard", () => {
           : allTimeSnapshot);
       }
       if (path === "/analytics/campaigns") {
-        return jsonResponse({ scope: { status: "ready", total: 7 } });
+        return jsonResponse({ scope: { status: "insufficient_data", total: 0 } });
       }
       if (path === "/analytics/follow-ups") {
-        const pending = url.searchParams.get("status") === "pending";
         return jsonResponse({
-          scope: { status: "ready", total: pending ? 131 : 4 },
+          scope: { status: "insufficient_data", total: 0 },
           status_distribution: [],
         });
       }
@@ -1409,19 +1437,18 @@ describe("Today analytics dashboard", () => {
 
     render(<TodayScreen setActive={vi.fn()} prioritizedLeads={[]} datasetVersionId={11} />);
 
-    expect(await screen.findByText("DEMO DATA")).toBeInTheDocument();
+    expect(await screen.findByText("No leads in the latest 30 days.")).toBeInTheDocument();
+    expect(screen.queryByText("DEMO DATA")).not.toBeInTheDocument();
     expect(screen.getByText("Total Leads").closest(".summary-tile"))
-      .toHaveTextContent("15,045");
-    expect(screen.getByText("Total Leads").closest(".summary-tile"))
-      .toHaveTextContent("325 new in the latest 30 days");
+      .toHaveTextContent("0");
     expect(screen.getByText("Customers").closest(".summary-tile"))
-      .toHaveTextContent("8,420");
-    expect(screen.getByText("$40,509.00")).toBeInTheDocument();
-    expect(screen.getByText("40.01%")).toBeInTheDocument();
+      .toHaveTextContent("0");
+    expect(screen.getByText("No lead sources for this period.")).toBeInTheDocument();
+    expect(screen.queryByText("$40,509.00")).not.toBeInTheDocument();
     expect(screen.getByText("Active campaigns").closest(".summary-tile"))
-      .toHaveTextContent("7");
+      .toHaveTextContent("0");
     expect(screen.getByText("Pending follow-ups").closest(".summary-tile"))
-      .toHaveTextContent("131");
+      .toHaveTextContent("0");
   });
 
   it("creates a customer follow-up scoped to the active dataset version", async () => {
@@ -2627,7 +2654,10 @@ function renderCampaigns() {
 }
 
 async function selectCampaign(name = "FreshBite launch") {
-  fireEvent.click(await screen.findByRole("button", { name: new RegExp(name) }));
+  const matches = await screen.findAllByRole("button", { name: new RegExp(name) });
+  const campaignEntry = matches.find((button) => button.classList.contains("campaign-history-entry"));
+  if (!campaignEntry) throw new Error(`No campaign history entry found for ${name}.`);
+  fireEvent.click(campaignEntry);
 }
 
 describe("Campaign status and deletion", () => {

@@ -72,3 +72,9 @@ class ImportConfirmResponse(BaseModel):
     rejected_count: int
     duplicate_count: int
     failed_count: int
+
+
+class ImportMappingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mapped_columns: dict[str, str] = Field(max_length=100)

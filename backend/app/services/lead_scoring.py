@@ -16,7 +16,7 @@ from sklearn.preprocessing import OneHotEncoder
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from app.models import Lead
+from app.models import BusinessDataset, DatasetVersion, Lead
 from app.services.ownership import AUTHENTICATED_USER_ID_KEY
 
 MIN_TOTAL_SAMPLES = 8
@@ -46,25 +46,36 @@ class LeadScoringModel:
         *,
         dataset_version_id: int | None = None,
     ) -> dict[str, Any]:
-        query = db.query(Lead).filter(Lead.status.in_(("converted", "lost")))
+        query = db.query(Lead).filter(
+            Lead.status.in_(("converted", "lost")),
+            Lead.is_demo.is_(False),
+            Lead.is_training_sample.is_(False),
+        ).join(
+            DatasetVersion,
+            Lead.dataset_version_id == DatasetVersion.id,
+            isouter=True,
+        ).join(
+            BusinessDataset,
+            DatasetVersion.dataset_id == BusinessDataset.id,
+            isouter=True,
+        ).filter(
+            (Lead.dataset_version_id.is_(None))
+            | BusinessDataset.is_demo.is_(False)
+        )
         if dataset_version_id is not None:
             query = query.filter(
                 Lead.dataset_version_id == dataset_version_id,
                 Lead.source_row_id.is_not(None),
             )
         labeled = query.all()
-        historical = [lead for lead in labeled if not lead.is_demo and not lead.is_training_sample]
-        demo_training = [lead for lead in labeled if lead.is_demo or lead.is_training_sample]
+        historical = labeled
 
         if dataset_version_id is not None:
             records = historical
             training_source = f"dataset_version:{dataset_version_id}"
-        elif self._has_enough_data(historical):
+        else:
             records = historical
             training_source = "historical"
-        else:
-            records = historical + demo_training
-            training_source = "demo_and_historical"
 
         positives = sum(lead.status == "converted" for lead in records)
         negatives = sum(lead.status == "lost" for lead in records)

@@ -1039,11 +1039,11 @@ export default function Home() {
   );
 }
 
-function PageHeading({ title, subtitle, badge = "DEMO DATA" }: { title: string; subtitle: string; badge?: string }) {
+function PageHeading({ title, subtitle, badge }: { title: string; subtitle: string; badge?: string }) {
   return (
     <div className="page-heading">
       <div><h1>{title}</h1><p>{subtitle}</p></div>
-      <span className="demo-badge">{badge}</span>
+      {badge && <span className="demo-badge">{badge}</span>}
     </div>
   );
 }
@@ -1174,7 +1174,7 @@ export function TodayScreen({
     {
       label: "Active campaigns",
       value: campaignCount.toLocaleString(),
-      change: "Active in this demo workspace",
+      change: "Current status: active",
       icon: Megaphone,
     },
     {
@@ -1332,7 +1332,7 @@ function LeadsScreen({
           <strong>{modelStatus?.model_ready ? "Conversion model ready" : "Conversion model needs training"}</strong>
           <span>
             {modelStatus?.model_ready
-              ? `${modelStatus.sample_counts?.total ?? 0} labeled outcomes · ${modelStatus.training_source === "historical" ? "business history" : "demo + business history"}`
+              ? `${modelStatus.sample_counts?.total ?? 0} labeled outcomes · ${modelStatus.training_source?.startsWith("dataset_version:") ? "selected dataset" : "business history"}`
               : modelStatus?.message || "Score availability depends on enough converted and lost lead outcomes."}
           </span>
         </div>
@@ -4281,6 +4281,8 @@ export function DataScreen({
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [importLoading, setImportLoading] = useState(false);
+  const [mappingLoading, setMappingLoading] = useState(false);
+  const [mappingDraft, setMappingDraft] = useState<Record<string, string>>({});
   const [importError, setImportError] = useState("");
   const [importNotice, setImportNotice] = useState("");
   const [datasetsLoading, setDatasetsLoading] = useState(true);
@@ -4345,6 +4347,14 @@ export function DataScreen({
     created_at: string;
   }>>([]);
   const [lifecycleError, setLifecycleError] = useState("");
+  const [sampleDataCounts, setSampleDataCounts] = useState<Record<string, number> | null>(null);
+  const [removingSampleData, setRemovingSampleData] = useState(false);
+  const [sampleDataError, setSampleDataError] = useState("");
+  const sampleRecordCount = sampleDataCounts
+    ? Object.entries(sampleDataCounts)
+      .filter(([key]) => key !== "datasets")
+      .reduce((sum, [, count]) => sum + count, 0)
+    : 0;
 
   const loadDatasets = useCallback(async () => {
     setDatasetsLoading(true);
@@ -4399,6 +4409,41 @@ export function DataScreen({
     return () => window.clearTimeout(timer);
   }, [loadDatasets]);
 
+  const loadSampleDataStatus = useCallback(async () => {
+    try {
+      const status = await apiRequest<{ counts: Record<string, number> }>("/seed/status");
+      setSampleDataCounts(status.counts);
+    } catch {
+      setSampleDataCounts(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadSampleDataStatus(), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadSampleDataStatus]);
+
+  async function removeSampleData() {
+    if (!window.confirm("Remove all records marked as sample data, including their demo datasets? This cannot be undone.")) return;
+    setRemovingSampleData(true);
+    setSampleDataError("");
+    try {
+      const result = await apiRequest<{ deleted_counts: Record<string, number> }>("/seed/sample-data", {
+        method: "DELETE",
+      });
+      const deleted = Object.values(result.deleted_counts).reduce((sum, count) => sum + count, 0);
+      showToast(`Removed ${deleted} sample records`);
+      await loadDatasets();
+      await loadSampleDataStatus();
+      setSelectedDatasetId(null);
+      setDatasetDetail(null);
+    } catch (error: unknown) {
+      setSampleDataError(error instanceof Error ? error.message : "Could not remove sample data.");
+    } finally {
+      setRemovingSampleData(false);
+    }
+  }
+
   useEffect(() => {
     if (selectedDatasetId === null) return;
     const timer = window.setTimeout(
@@ -4442,7 +4487,9 @@ export function DataScreen({
           : "Could not preview this file.";
         throw new Error(detail);
       }
-      setPreview(body as ImportPreview);
+      const importPreview = body as ImportPreview;
+      setPreview(importPreview);
+      setMappingDraft(importPreview.mapped_columns);
       setSelectedFile(file);
       showToast("Import preview is ready");
     } catch (error: unknown) {
@@ -4477,8 +4524,14 @@ export function DataScreen({
           : "Could not complete the import.";
         throw new Error(detail);
       }
+      const summary = body as {
+        imported_count: number;
+        rejected_count?: number;
+        duplicate_count?: number;
+        failed_count?: number;
+      };
       setImportNotice(
-        `Import completed: ${(body as { imported_count: number }).imported_count} imported`,
+        `Import completed: ${summary.imported_count} imported, ${summary.rejected_count ?? 0} rejected, ${summary.duplicate_count ?? 0} duplicates, ${summary.failed_count ?? 0} failed`,
       );
       showToast("Import completed");
       setPreview(null);
@@ -4505,6 +4558,25 @@ export function DataScreen({
       setImportError(error instanceof Error ? error.message : "Could not complete the import.");
     } finally {
       setImportLoading(false);
+    }
+  }
+
+  async function applyColumnMapping() {
+    if (!preview) return;
+    setMappingLoading(true);
+    setImportError("");
+    try {
+      const updated = await apiRequest<ImportPreview>(`/imports/${preview.batch_id}/mapping`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mapped_columns: mappingDraft }),
+      });
+      setPreview(updated);
+      setMappingDraft(updated.mapped_columns);
+    } catch (error: unknown) {
+      setImportError(error instanceof Error ? error.message : "Could not apply the column mapping.");
+    } finally {
+      setMappingLoading(false);
     }
   }
 
@@ -4558,6 +4630,13 @@ export function DataScreen({
               }}
             />
           </label>
+          <div className="model-data-note">
+            <strong>Optional five lead sample</strong>
+            <span> Import these only when you choose a file below: </span>
+            <a href="/samples/sample-leads.csv" download>CSV</a>
+            {" · "}
+            <a href="/samples/sample-leads.xlsx" download>XLSX</a>
+          </div>
           {previewLoading && <p className="model-data-note">Parsing and previewing file…</p>}
           {selectedFile && !previewLoading && <p className="model-data-note">Selected: {selectedFile.name}</p>}
           {importError && <p className="import-error" role="alert">{importError}</p>}
@@ -4571,6 +4650,42 @@ export function DataScreen({
                 <div><dt>Invalid</dt><dd>{preview.invalid_row_count}</dd></div>
                 <div><dt>Duplicates</dt><dd>{preview.duplicate_row_count}</dd></div>
               </dl>
+              <p className="model-data-note">
+                Column mapping detected: {Object.entries(preview.mapped_columns)
+                  .map(([target, source]) => `${source} → ${target}`).join(", ") || "No recognized columns"}
+              </p>
+              {preview.category !== "business_dataset" && (
+                <div className="import-column-mapping" aria-label="Import column mapping">
+                  <h4>Map source columns</h4>
+                  {[...new Set([...Object.keys(mappingDraft), ...preview.missing_required_columns])].map((field) => {
+                    const sourceColumns = Object.keys(preview.rows[0]?.raw ?? {});
+                    return (
+                      <label className="filter-field" key={field}>
+                        <span>{field}</span>
+                        <select
+                          aria-label={`Column for ${field}`}
+                          value={mappingDraft[field] ?? ""}
+                          onChange={(event) => setMappingDraft((current) => ({
+                            ...current,
+                            [field]: event.target.value,
+                          }))}
+                        >
+                          <option value="">Unmapped</option>
+                          {sourceColumns.map((column) => <option key={column} value={column}>{column}</option>)}
+                        </select>
+                      </label>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => void applyColumnMapping()}
+                    disabled={mappingLoading}
+                  >
+                    {mappingLoading ? "Validating mapping…" : "Apply column mapping"}
+                  </button>
+                </div>
+              )}
               {preview.missing_required_columns.length > 0 && (
                 <p className="import-error">Missing required columns: {preview.missing_required_columns.join(", ")}</p>
               )}
@@ -4598,6 +4713,20 @@ export function DataScreen({
         </div>
         <div className="card dataset-card">
           <div className="card-heading"><div><h2>Datasets</h2><p>Active versions and imported provenance</p></div><Database size={19} /></div>
+          <section className="dataset-lifecycle" aria-label="Sample data controls">
+            <strong>Sample data</strong>
+            <p className="model-data-note">Marked sample records are excluded from business analytics.</p>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => void removeSampleData()}
+              disabled={removingSampleData || !sampleDataCounts || !Object.values(sampleDataCounts).some((count) => count > 0)}
+            >
+              {removingSampleData ? "Removing…" : "Remove Sample Data"}
+            </button>
+          {sampleDataCounts && <span className="model-data-note">{sampleRecordCount} marked sample records</span>}
+            {sampleDataError && <p className="import-error" role="alert">{sampleDataError}</p>}
+          </section>
           {datasetsLoading && <p className="model-data-note">Loading datasets…</p>}
           {datasetsError && <p className="import-error" role="alert">{datasetsError}</p>}
           {!datasetsLoading && !datasetsError && datasets.length === 0 && (
@@ -4784,7 +4913,7 @@ export function DataScreen({
                 }
               })();
             }}
-            disabled={training}
+            disabled={training || (selectedDatasetId !== null && datasetDetail?.id !== selectedDatasetId)}
           >
             {training ? "Training..." : "Train and evaluate"}
           </button>

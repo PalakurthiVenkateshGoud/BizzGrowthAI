@@ -1,3 +1,7 @@
+import json
+import hashlib
+from pathlib import Path
+
 import pytest
 from sqlalchemy import create_engine, inspect
 from sqlalchemy.exc import IntegrityError
@@ -10,7 +14,16 @@ from app.models import (
     ImportBatch,
     SourceRow,
     UploadedFile,
+    User,
+    Lead,
 )
+from app.api.routes.imports import confirm_import
+from app.services.analytics import AnalyticsFilters, analytics_snapshot
+from app.services.import_files import parse_csv, parse_xlsx
+from app.services.import_processing import validate_and_normalize_rows
+from app.api.routes.imports import update_import_mapping
+from app.schemas.imports import ImportMappingRequest
+from app.services.ownership import set_authenticated_user_id
 
 
 @pytest.fixture
@@ -139,6 +152,172 @@ def test_dataset_versions_are_unique_per_dataset(metadata_db):
     ))
     with pytest.raises(IntegrityError):
         metadata_db.commit()
+
+
+def test_import_mapping_can_map_nonstandard_source_headers(metadata_db):
+    report = validate_and_normalize_rows(
+        db=metadata_db,
+        category="leads",
+        headers=["Person", "Contact", "Origin"],
+        rows=[(2, {
+            "Person": "Morgan Lee",
+            "Contact": "morgan@example.com",
+            "Origin": "Trade show",
+        })],
+        column_mapping={
+            "name": "Person",
+            "email": "Contact",
+            "source": "Origin",
+        },
+    )
+
+    assert report.missing_required_columns == ()
+    assert report.valid_row_count == 1
+    assert report.row_results[0].normalized == {
+        "name": "Morgan Lee",
+        "email": "morgan@example.com",
+        "phone": None,
+        "source": "Trade show",
+        "status": "new",
+        "engagement_score": 50,
+        "is_demo": False,
+    }
+
+
+def test_import_mapping_endpoint_revalidates_and_persists_preview(metadata_db):
+    dataset = BusinessDataset(name="Mapping Dataset", is_active=False)
+    version = DatasetVersion(dataset=dataset, version_number=1, status="draft")
+    batch = ImportBatch(
+        dataset_version=version,
+        idempotency_key="mapping-batch-key",
+        status="validated",
+        summary_json=json.dumps({"category": "leads", "mapped_columns": {}}),
+    )
+    uploaded = UploadedFile(
+        import_batch=batch,
+        original_name="contacts.csv",
+        sha256="c" * 64,
+        mime_type="text/csv",
+        file_format="csv",
+        file_size_bytes=80,
+        status="validated",
+    )
+    metadata_db.add_all([dataset, version, batch, uploaded])
+    metadata_db.flush()
+    metadata_db.add(SourceRow(
+        dataset_version=version,
+        import_batch=batch,
+        uploaded_file=uploaded,
+        source_row_number=2,
+        raw_json=json.dumps({
+            "Person": "Riley Quinn",
+            "Contact": "riley@example.com",
+            "Origin": "Webinar",
+        }),
+        status="rejected",
+    ))
+    metadata_db.commit()
+
+    preview = update_import_mapping(
+        batch.id,
+        ImportMappingRequest(mapped_columns={
+            "name": "Person",
+            "email": "Contact",
+            "source": "Origin",
+        }),
+        metadata_db,
+    )
+
+    assert preview.valid_row_count == 1
+    assert preview.missing_required_columns == []
+    source_row = metadata_db.query(SourceRow).one()
+    assert source_row.status == "validated"
+    assert json.loads(source_row.normalized_json or "{}")["email"] == "riley@example.com"
+
+
+@pytest.mark.parametrize("filename", ["sample-leads.csv", "sample-leads.xlsx"])
+def test_bundled_sample_file_imports_and_populates_dashboard(metadata_db, filename):
+    project_root = Path(__file__).resolve().parents[2]
+    sample_path = project_root / "frontend" / "public" / "samples" / filename
+    content = sample_path.read_bytes()
+    if filename.endswith(".csv"):
+        headers, rows = parse_csv(content)
+    else:
+        _sheet_name, headers, rows = parse_xlsx(content)
+
+    metadata_db.add(User(
+        id=1,
+        email="sample-import@example.com",
+        password_hash="unused",
+        display_name="Sample Import",
+    ))
+    metadata_db.commit()
+    set_authenticated_user_id(metadata_db, 1)
+    report = validate_and_normalize_rows(
+        db=metadata_db,
+        category="leads",
+        headers=headers,
+        rows=rows,
+    )
+    assert report.valid_row_count == 5
+    assert report.invalid_row_count == 0
+    assert report.duplicate_row_count == 0
+
+    dataset = BusinessDataset(name=f"Sample Leads {filename}", is_active=False)
+    version = DatasetVersion(dataset=dataset, version_number=1, status="draft")
+    batch = ImportBatch(
+        dataset_version=version,
+        idempotency_key=hashlib.sha256(filename.encode()).hexdigest(),
+        status="validated",
+        summary_json=json.dumps({"category": "leads", "append_to_active": False}),
+    )
+    uploaded = UploadedFile(
+        import_batch=batch,
+        original_name=filename,
+        sha256=hashlib.sha256(content).hexdigest(),
+        mime_type=(
+            "text/csv" if filename.endswith(".csv")
+            else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ),
+        file_format=sample_path.suffix.lstrip("."),
+        file_size_bytes=len(content),
+        status="validated",
+    )
+    metadata_db.add_all([dataset, version, batch, uploaded])
+    metadata_db.flush()
+    for row in report.row_results:
+        metadata_db.add(SourceRow(
+            dataset_version=version,
+            import_batch=batch,
+            uploaded_file=uploaded,
+            source_row_number=row.source_row_number,
+            raw_json=json.dumps(row.raw),
+            normalized_json=json.dumps(row.normalized),
+            target_table="leads",
+            status="validated",
+            error_json=json.dumps({
+                "errors": list(row.errors),
+                "warnings": list(row.warnings),
+                "duplicate_kind": row.duplicate_kind,
+            }),
+        ))
+    metadata_db.commit()
+
+    confirmation = confirm_import(batch.id, None, metadata_db)
+    dashboard = analytics_snapshot(
+        metadata_db,
+        AnalyticsFilters(dataset_version_id=confirmation.dataset_version_id),
+    )
+
+    assert confirmation.imported_count == 5
+    assert dashboard["leads"]["scope"]["total"] == 5
+    assert metadata_db.query(BusinessDataset).filter_by(
+        id=confirmation.dataset_id,
+        is_active=True,
+    ).count() == 1
+    assert metadata_db.query(Lead).filter(
+        Lead.dataset_version_id == confirmation.dataset_version_id,
+    ).count() == 5
 
 
 def test_source_rows_keep_files_and_records_separate_across_datasets(metadata_db):

@@ -1,16 +1,13 @@
-import logging
 import time
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.database.connection import get_db
 from app.models import User
-from app.database.seed import seed_demo_dataset
 from app.services.auth import (
     SESSION_LIFETIME_HOURS,
     create_session,
@@ -23,7 +20,6 @@ from app.services.auth import (
 
 router = APIRouter()
 _login_attempts: dict[str, list[float]] = {}
-logger = logging.getLogger(__name__)
 
 
 class RegisterRequest(BaseModel):
@@ -76,23 +72,10 @@ def _check_login_rate_limit(email: str) -> None:
     _login_attempts[email] = attempts
 
 
-def _seed_registered_user_demo_data(user_id: int, bind: Engine) -> None:
-    db = sessionmaker(bind=bind, autoflush=False, autocommit=False)()
-    try:
-        seed_demo_dataset(db, user_id)
-        db.commit()
-    except Exception:
-        db.rollback()
-        logger.exception("Could not seed demo data for newly registered user %s.", user_id)
-    finally:
-        db.close()
-
-
 @router.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 def register(
     payload: RegisterRequest,
     response: Response,
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> AuthResponse:
     email = normalize_email(str(payload.email))
@@ -128,7 +111,6 @@ def register(
     token = create_session(db, user)
     _set_session_cookie(response, token)
     auth_response = AuthResponse(user=AuthUserResponse.model_validate(user))
-    background_tasks.add_task(_seed_registered_user_demo_data, user.id, db.get_bind())
     return auth_response
 
 

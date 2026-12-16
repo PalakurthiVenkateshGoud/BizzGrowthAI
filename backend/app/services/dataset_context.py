@@ -65,35 +65,50 @@ def build_marketing_dataset_context(
     context_version = resolve_dataset_context(db, dataset_version_id=dataset_version_id)
     if context_version is None:
         return None
+    if context_version.dataset.is_demo:
+        return None
 
     leads = (
         db.query(Lead)
         .filter(
             Lead.dataset_version_id == context_version.id,
             Lead.is_training_sample.is_(False),
+            Lead.is_demo.is_(False),
         )
         .all()
     )
     customers = (
         db.query(Customer)
-        .filter(Customer.dataset_version_id == context_version.id)
+        .filter(
+            Customer.dataset_version_id == context_version.id,
+            Customer.is_demo.is_(False),
+        )
         .all()
     )
     transactions = (
         db.query(Transaction)
-        .filter(Transaction.dataset_version_id == context_version.id)
+        .filter(
+            Transaction.dataset_version_id == context_version.id,
+            Transaction.is_demo.is_(False),
+        )
         .all()
     )
     campaigns = (
         db.query(Campaign)
-        .filter(Campaign.dataset_version_id == context_version.id)
+        .filter(
+            Campaign.dataset_version_id == context_version.id,
+            Campaign.is_demo.is_(False),
+        )
         .order_by(Campaign.id.asc())
         .limit(20)
         .all()
     )
     follow_ups = (
         db.query(FollowUp)
-        .filter(FollowUp.dataset_version_id == context_version.id)
+        .filter(
+            FollowUp.dataset_version_id == context_version.id,
+            FollowUp.is_demo.is_(False),
+        )
         .all()
     )
     revenue_by_currency: dict[str, dict[str, Decimal]] = defaultdict(
@@ -113,7 +128,10 @@ def build_marketing_dataset_context(
             "transactions": len(transactions),
             "campaigns": (
                 db.query(Campaign.id)
-                .filter(Campaign.dataset_version_id == context_version.id)
+                .filter(
+                    Campaign.dataset_version_id == context_version.id,
+                    Campaign.is_demo.is_(False),
+                )
                 .count()
             ),
             "follow_ups": len(follow_ups),
@@ -178,7 +196,7 @@ def build_dataset_context(
     question: str | None = None,
 ) -> dict:
     context_version = resolve_dataset_context(db, dataset_version_id=dataset_version_id)
-    if context_version is None:
+    if context_version is None or context_version.dataset.is_demo:
         return {
             "status": "insufficient_data",
             "dataset_version_id": dataset_version_id,
@@ -201,38 +219,54 @@ def build_dataset_context(
         .filter(
             Lead.dataset_version_id == context_version.id,
             Lead.is_training_sample.is_(False),
+            Lead.is_demo.is_(False),
         )
         .order_by(Lead.id.asc())
         .all()
     )
     all_customers = (
         db.query(Customer)
-        .filter(Customer.dataset_version_id == context_version.id)
+        .filter(
+            Customer.dataset_version_id == context_version.id,
+            Customer.is_demo.is_(False),
+        )
         .order_by(Customer.id.asc())
         .all()
     )
     products = (
         db.query(Product)
-        .filter(Product.dataset_version_id == context_version.id)
+        .filter(
+            Product.dataset_version_id == context_version.id,
+            Product.is_demo.is_(False),
+        )
         .order_by(Product.id.asc())
         .limit(100)
         .all()
     )
     all_transactions = (
         db.query(Transaction)
-        .filter(Transaction.dataset_version_id == context_version.id)
+        .filter(
+            Transaction.dataset_version_id == context_version.id,
+            Transaction.is_demo.is_(False),
+        )
         .order_by(Transaction.occurred_at.desc(), Transaction.id.desc())
         .all()
     )
     all_follow_ups = (
         db.query(FollowUp)
-        .filter(FollowUp.dataset_version_id == context_version.id)
+        .filter(
+            FollowUp.dataset_version_id == context_version.id,
+            FollowUp.is_demo.is_(False),
+        )
         .order_by(FollowUp.due_at.desc(), FollowUp.id.desc())
         .all()
     )
     all_campaigns = (
         db.query(Campaign)
-        .filter(Campaign.dataset_version_id == context_version.id)
+        .filter(
+            Campaign.dataset_version_id == context_version.id,
+            Campaign.is_demo.is_(False),
+        )
         .order_by(Campaign.id.asc())
         .limit(100)
         .all()

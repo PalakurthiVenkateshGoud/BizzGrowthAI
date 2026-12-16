@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.api.routes import assistant as assistant_routes
 from app.api.routes import campaigns as campaign_routes
+from app.api.routes.seed_status import remove_sample_data, seed_status
 from app.database.connection import Base, get_db, init_db
 from app.database.seed import seed_demo_dataset
 from app.main import app
@@ -32,6 +33,7 @@ from app.services.dataset_context import (
     build_dataset_context,
     build_marketing_dataset_context,
 )
+from app.services.analytics import AnalyticsFilters, lead_analytics
 from app.services.ownership import set_authenticated_user_id
 from app.services.groq import CampaignGenerationContent
 
@@ -1035,3 +1037,33 @@ def test_demo_seed_handles_string_transaction_amounts(demo_store):
 
         result = seed_demo_dataset(db, 2)
         assert result["dataset_version_id"] == owner_two["dataset_version_id"]
+
+
+def test_sample_dataset_is_excluded_from_analytics_and_removal_is_owner_scoped(
+    demo_store,
+):
+    engine, owner_one, owner_two = demo_store
+    with Session(engine) as db:
+        set_authenticated_user_id(db, 2)
+        sample_counts = seed_status(db)["counts"]
+        assert sample_counts["leads"] == 25
+        assert sample_counts["customers"] == 20
+        assert sample_counts["transactions"] == 20
+        analytics = lead_analytics(
+            db,
+            AnalyticsFilters(dataset_version_id=owner_two["dataset_version_id"]),
+        )
+        assert analytics["scope"]["status"] == "insufficient_data"
+        assert analytics["scope"]["total"] == 0
+
+        result = remove_sample_data(db)
+        assert result["status"] == "removed"
+        assert sum(seed_status(db)["counts"].values()) == 0
+
+    with Session(engine) as db:
+        assert db.query(Lead).filter(
+            Lead.dataset_version_id == owner_two["dataset_version_id"],
+        ).count() == 0
+        assert db.query(Lead).filter(
+            Lead.dataset_version_id == owner_one["dataset_version_id"],
+        ).count() == 25

@@ -4,7 +4,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
-from app.models import FollowUp, Lead as LeadModel
+from app.models import BusinessDataset, DatasetVersion, FollowUp, Lead as LeadModel
 from app.schemas.entities import Lead, LeadCreate, LeadUpdate
 from app.services.lead_scoring import LeadScoringModel, model_for_session
 from app.services.dataset_context import resolve_dataset_context
@@ -26,22 +26,29 @@ def _apply_prediction(record: LeadModel, db: Session) -> bool:
 def _training_counts(
     db: Session,
     dataset_version_id: int | None,
-    model: LeadScoringModel,
 ) -> dict[str, int]:
-    query = db.query(LeadModel).filter(LeadModel.status.in_(("converted", "lost")))
+    query = db.query(LeadModel).filter(
+        LeadModel.status.in_(("converted", "lost")),
+        LeadModel.is_demo.is_(False),
+        LeadModel.is_training_sample.is_(False),
+    ).outerjoin(
+        DatasetVersion,
+        LeadModel.dataset_version_id == DatasetVersion.id,
+    ).outerjoin(
+        BusinessDataset,
+        DatasetVersion.dataset_id == BusinessDataset.id,
+    ).filter(
+        or_(LeadModel.dataset_version_id.is_(None), BusinessDataset.is_demo.is_(False))
+    )
     if dataset_version_id is not None:
         query = query.filter(
             LeadModel.dataset_version_id == dataset_version_id,
             LeadModel.source_row_id.is_not(None),
         )
     records = query.all()
-    historical = [record for record in records if not record.is_demo and not record.is_training_sample]
-    demo = [record for record in records if record.is_demo or record.is_training_sample]
-    use_historical = model._has_enough_data(historical)
-    selected = historical if use_historical else historical + demo
-    converted = sum(record.status == "converted" for record in selected)
-    lost = sum(record.status == "lost" for record in selected)
-    return {"converted": converted, "lost": lost, "total": len(selected)}
+    converted = sum(record.status == "converted" for record in records)
+    lost = sum(record.status == "lost" for record in records)
+    return {"converted": converted, "lost": lost, "total": len(records)}
 
 
 @router.get("/leads/model/status")
@@ -55,13 +62,13 @@ def model_status(db: Session = Depends(get_db)) -> dict[str, Any]:
         return {
             "status": "trained",
             "model_ready": True,
-            "sample_counts": _training_counts(db, dataset_version_id, model),
+            "sample_counts": _training_counts(db, dataset_version_id),
             "evaluation": model.metrics,
         }
     return {
         "status": "not_trained",
         "model_ready": False,
-        "sample_counts": _training_counts(db, dataset_version_id, model),
+        "sample_counts": _training_counts(db, dataset_version_id),
         "message": "Train the model to score leads.",
     }
 

@@ -28,6 +28,27 @@ def test_training_reports_insufficient_labeled_data(tmp_path):
     assert result["sample_counts"] == {"converted": 1, "lost": 1, "total": 2}
 
 
+def test_training_never_uses_demo_or_training_sample_outcomes(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'demo-training.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add_all([
+            Lead(
+                name=f"Demo {status} {index}",
+                email=f"demo-{status}-{index}@example.com",
+                source="Website",
+                status=status,
+                is_demo=True,
+            )
+            for status in ("converted", "lost")
+            for index in range(4)
+        ])
+        result = LeadScoringModel().train(db)
+
+    assert result["status"] == "insufficient_data"
+    assert result["sample_counts"] == {"converted": 0, "lost": 0, "total": 0}
+
+
 def test_training_evaluates_and_predicts_from_labeled_outcomes(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'training.db'}")
     Base.metadata.create_all(engine)

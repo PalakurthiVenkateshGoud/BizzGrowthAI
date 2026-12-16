@@ -7,8 +7,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import settings
-from app.database.connection import init_db, SessionLocal
-from app.database.seed import seed_database, seed_demo_dataset
+from app.database.connection import init_db
 from app.api.routes.health import router as health_router
 from app.api.routes.leads import router as leads_router
 from app.api.routes.follow_ups import router as follow_ups_router
@@ -24,37 +23,14 @@ from app.api.routes.datasets import router as datasets_router
 from app.api.routes.eda import router as eda_router
 from app.api.routes.ml_workflows import router as ml_workflows_router
 from app.api.routes.auth import router as auth_router
-from app.models import Lead, User
 from app.services.auth import get_current_user
-from app.services.lead_scoring import lead_scoring_model
 
 logger = logging.getLogger(__name__)
 
 
 def _initialize_application() -> None:
-    db = SessionLocal()
-    try:
-        seed_database(db)
-        training_result = lead_scoring_model.train(db)
-        if training_result["model_ready"]:
-            for lead in db.query(Lead).filter(
-                Lead.status.notin_(("converted", "lost")),
-                Lead.is_training_sample.is_(False),
-            ).all():
-                prediction = lead_scoring_model.predict(lead)
-                lead.score = prediction["score"]
-                lead.conversion_probability = prediction["conversion_probability"]
-                lead.classification = prediction["classification"]
-            db.commit()
-
-        for (user_id,) in db.query(User.id).order_by(User.id.asc()).all():
-            seed_demo_dataset(db, user_id)
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        db.close()
+    # Scoring models are trained on demand from the authenticated user's data.
+    return None
 
 
 async def _initialize_application_in_background(app: FastAPI) -> None:
@@ -69,7 +45,7 @@ async def _initialize_application_in_background(app: FastAPI) -> None:
     try:
         await asyncio.to_thread(_initialize_application)
     except Exception:
-        logger.exception("Background demo seeding or model training failed.")
+        logger.exception("Background post-schema initialization failed.")
 
 
 @asynccontextmanager
@@ -80,8 +56,8 @@ async def lifespan(app: FastAPI):
         name="initialize-application-database",
     )
     app.state.startup_task = startup_task
-    # Do not join the database worker here: startup must not wait for migrations,
-    # large demo imports, or model training.
+    # Do not join the database worker here: startup must not wait for migrations
+    # or model training.
     yield
 
 
