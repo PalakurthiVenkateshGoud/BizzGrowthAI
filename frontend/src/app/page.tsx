@@ -413,6 +413,7 @@ type ModelStatus = {
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api";
 const SESSION_EXPIRED_EVENT = "bizzgrowth-session-expired";
+const SESSION_VERIFICATION_TIMEOUT_MS = 15_000;
 
 type AuthenticatedUser = {
   id: number;
@@ -584,7 +585,9 @@ export default function Home() {
   const [toast, setToast] = useState("");
 
   const requestSession = useCallback(
-    () => apiRequest<AuthenticatedUser>("/auth/me"),
+    () => apiRequest<AuthenticatedUser>("/auth/me", {
+      signal: AbortSignal.timeout(SESSION_VERIFICATION_TIMEOUT_MS),
+    }),
     [],
   );
   const acceptSession = useCallback((user: AuthenticatedUser) => {
@@ -596,7 +599,15 @@ export default function Home() {
     if (error instanceof ApiRequestError && error.status === 401) {
       setAuthStatus("unauthenticated");
     } else {
-      setAuthError(error instanceof Error ? error.message : "Could not verify the session.");
+      const message = error instanceof Error
+        ? error.message
+        : typeof error === "object"
+          && error !== null
+          && "message" in error
+          && typeof error.message === "string"
+          ? error.message
+          : "Could not verify the session.";
+      setAuthError(message);
       setAuthStatus("error");
     }
   }, []);

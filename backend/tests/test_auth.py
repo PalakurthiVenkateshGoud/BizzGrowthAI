@@ -7,7 +7,12 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session
 
 from app.api.routes import auth as auth_routes
-from app.core.config import _boolean_setting
+from app.core.config import (
+    Settings,
+    _boolean_setting,
+    _configured_cors_origins,
+    _parse_cors_origins,
+)
 from app.database.connection import OWNED_TABLES, Base, get_db
 from app.main import app
 from app.models import (
@@ -821,6 +826,17 @@ def test_cookie_attributes_are_secure_and_auth_responses_do_not_expose_tokens(
     assert "Path=/" in cookie
     assert "Max-Age=86400" in cookie
     assert response.headers["cache-control"] == "no-store"
+    assert client.get("https://testserver/api/auth/me").status_code == 200
+
+    logged_out = client.post("https://testserver/api/auth/logout")
+    assert logged_out.status_code == 204
+    clear_cookie = logged_out.headers["set-cookie"]
+    assert "HttpOnly" in clear_cookie
+    assert "Secure" in clear_cookie
+    assert "SameSite=none" in clear_cookie
+    assert "Path=/" in clear_cookie
+    assert "Max-Age=0" in clear_cookie
+    assert client.get("https://testserver/api/auth/me").status_code == 401
 
 
 def test_cookie_secure_setting_defaults_to_deployment_environment(monkeypatch):
@@ -834,6 +850,14 @@ def test_cookie_secure_setting_defaults_to_deployment_environment(monkeypatch):
     monkeypatch.setenv("SESSION_COOKIE_SECURE", "invalid")
     with pytest.raises(ValueError, match="SESSION_COOKIE_SECURE must be true or false"):
         _boolean_setting("SESSION_COOKIE_SECURE", True)
+
+
+def test_production_requires_secure_cookies_and_explicit_cors_origins():
+    with pytest.raises(ValueError, match="SESSION_COOKIE_SECURE must be true"):
+        Settings(environment="production", session_cookie_secure=False)
+    with pytest.raises(ValueError, match="must not contain '\\*'"):
+        _parse_cors_origins("https://bizz-growth-ai-beta.vercel.app,*")
+    assert "http://localhost:3000" not in _configured_cors_origins("production")
 
 
 def test_owner_migration_preserves_legacy_rows_without_guessing_ownership(tmp_path):

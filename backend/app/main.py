@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,6 +28,29 @@ from app.models import Lead, User
 from app.services.auth import get_current_user
 from app.services.lead_scoring import lead_scoring_model
 
+logger = logging.getLogger(__name__)
+
+
+def _seed_existing_user_datasets() -> None:
+    db = SessionLocal()
+    try:
+        for (user_id,) in db.query(User.id).order_by(User.id.asc()).all():
+            seed_demo_dataset(db, user_id)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+async def _seed_existing_user_datasets_in_background() -> None:
+    try:
+        await asyncio.to_thread(_seed_existing_user_datasets)
+    except Exception:
+        logger.exception("Could not seed demo datasets for existing users.")
+        raise
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -33,9 +58,6 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         seed_database(db)
-        for user in db.query(User).order_by(User.id.asc()).all():
-            seed_demo_dataset(db, user.id)
-        db.commit()
         training_result = lead_scoring_model.train(db)
         if training_result["model_ready"]:
             for lead in db.query(Lead).filter(
@@ -49,7 +71,14 @@ async def lifespan(app: FastAPI):
             db.commit()
     finally:
         db.close()
-    yield
+    seed_task = asyncio.create_task(
+        _seed_existing_user_datasets_in_background(),
+        name="seed-existing-user-demo-datasets",
+    )
+    try:
+        yield
+    finally:
+        await seed_task
 
 
 app = FastAPI(

@@ -21,6 +21,14 @@ DEFAULT_IMPORT_PREVIEW_STORAGE_DIR = (
 MAX_CONVERSATION_CONTENT_LENGTH = 12_000
 MAX_ASSISTANT_HISTORY_MESSAGES = 20
 MAX_ASSISTANT_HISTORY_CHARS = 24_000
+DEFAULT_CORS_ORIGINS = (
+    "https://bizz-growth-ai-beta.vercel.app",
+    "https://bizz-growth-83oiwt10e-bizz-growth-ai.vercel.app",
+)
+DEVELOPMENT_CORS_ORIGINS = (
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+)
 
 
 def _boolean_setting(name: str, default: bool) -> bool:
@@ -33,6 +41,27 @@ def _boolean_setting(name: str, default: bool) -> bool:
     if normalized in {"0", "false", "no"}:
         return False
     raise ValueError(f"{name} must be true or false.")
+
+
+def _parse_cors_origins(value: str) -> tuple[str, ...]:
+    origins = tuple(origin.strip() for origin in value.split(",") if origin.strip())
+    if "*" in origins:
+        raise ValueError("CORS_ORIGINS must not contain '*' when credentials are enabled.")
+    return origins
+
+
+def _configured_cors_origins(environment: str) -> tuple[str, ...]:
+    configured = _parse_cors_origins(os.getenv("CORS_ORIGINS", ""))
+    defaults = DEFAULT_CORS_ORIGINS
+    if environment.strip().lower() in {"development", "test"}:
+        defaults += DEVELOPMENT_CORS_ORIGINS
+    else:
+        configured = tuple(
+            origin for origin in configured if origin not in DEVELOPMENT_CORS_ORIGINS
+        )
+        if any(origin.startswith("http://") for origin in configured):
+            raise ValueError("Production CORS origins must use HTTPS.")
+    return tuple(dict.fromkeys((*defaults, *configured)))
 
 
 @dataclass(frozen=True)
@@ -76,13 +105,17 @@ class Settings:
             str(DEFAULT_IMPORT_PREVIEW_STORAGE_DIR),
         )
     ).expanduser().resolve()
-    cors_origins: tuple[str, ...] = tuple(
-        origin.strip()
-        for origin in os.getenv(
-            "CORS_ORIGINS",
-            "http://localhost:3000,http://127.0.0.1:3000",
-        ).split(",")
-        if origin.strip()
+    cors_origins: tuple[str, ...] = _configured_cors_origins(
+        os.getenv("ENVIRONMENT", "development")
     )
+
+    def __post_init__(self) -> None:
+        if (
+            self.environment.strip().lower() not in {"development", "test"}
+            and not self.session_cookie_secure
+        ):
+            raise ValueError(
+                "SESSION_COOKIE_SECURE must be true outside development and test."
+            )
 
 settings = Settings()

@@ -529,6 +529,37 @@ describe("Home authentication", () => {
     expect(requestedPaths).not.toContain("/datasets");
   });
 
+  it("shows a retryable error when session verification times out", async () => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+    const requests: Array<{ path: string; credentials?: RequestCredentials }> = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const path = url.pathname.replace(/^\/api/, "");
+      requests.push({ path, credentials: init?.credentials });
+      if (requests.length === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Session verification timed out.", "TimeoutError"));
+          }, { once: true });
+        });
+      }
+      return Promise.resolve(jsonResponse({ detail: "Authentication required" }, 401));
+    }));
+
+    render(<Home />);
+    await waitFor(() => expect(requests).toHaveLength(1));
+    act(() => controller.abort());
+
+    expect(await screen.findByRole("heading", { name: "Session unavailable" })).toBeInTheDocument();
+    expect(screen.getByText("Session verification timed out.")).toBeInTheDocument();
+    expect(timeout).toHaveBeenCalledWith(15_000);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+    expect(requests.every((request) => request.credentials === "include")).toBe(true);
+    timeout.mockRestore();
+  });
+
   it("verifies the session after login and sends cookies on API requests", async () => {
     const requested: Array<{ path: string; credentials?: RequestCredentials }> = [];
     let sessionChecks = 0;
